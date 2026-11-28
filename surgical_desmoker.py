@@ -239,13 +239,14 @@ def subset(ds, n):
 
 
 @torch.no_grad()
-def evaluate(model, dl, dev):
+def evaluate(model, dl, dev, amp=False):
     """Mean per-image PSNR of the clamped output on a paired loader."""
     model.eval()
     tot, n = 0.0, 0
     for smoky, clean, _ in dl:
-        J, _s = model(smoky.to(dev))
-        mse = ((J.clamp(0, 1).cpu() - clean) ** 2).flatten(1).mean(1).clamp(min=1e-10)
+        with torch.autocast("cuda", dtype=torch.float16, enabled=amp):
+            J, _s = model(smoky.to(dev))
+        mse = ((J.float().clamp(0, 1).cpu() - clean) ** 2).flatten(1).mean(1).clamp(min=1e-10)
         tot += (10 * torch.log10(1 / mse)).sum().item()
         n += len(mse)
     return tot / n
@@ -272,23 +273,35 @@ def train(args):
         vds = subset(vds, args.max_val)
         vdl = DataLoader(vds, batch_size=args.bs, shuffle=False, num_workers=args.workers)
     best, best_path = -1.0, str(Path(args.out).with_name(Path(args.out).stem + "_best.pt"))
-    opt = torch.optim.AdamW(model.parameters(), lr=1e-5)
+    use_amp = bool(args.amp) and dev == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    vit_ids = {id(q) for q in model.vit.parameters()}
+    rest = [q for q in model.parameters() if id(q) not in vit_ids]
+    lr_head = args.lr_head if args.lr_head else args.lr
+    opt = torch.optim.AdamW([{"params": list(model.vit.parameters()), "lr": args.lr},
+                             {"params": rest, "lr": lr_head}])
+    print(f"amp={use_amp}  lr backbone={args.lr}  lr decoder/head={lr_head}  size={size}", flush=True)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=1e-7)
     for ep in range(args.epochs):
         model.train()
         run, n = 0.0, 0
         for smoky, clean, smoke in dl:
             smoky, clean, smoke = smoky.to(dev), clean.to(dev), smoke.to(dev)
-            J, S = model(smoky)
+            with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                J, S = model(smoky)
+            J, S = J.float(), S.float()
             loss = F.l1_loss(J, clean) + smoke_w * F.l1_loss(S, smoke)
+            if not torch.isfinite(loss):
+                raise SystemExit("loss became NaN/inf - rerun without --amp or lower --lr")
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            opt.step()
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
             run += loss.item(); n += 1
         sched.step()
         msg = f"epoch {ep + 1}/{args.epochs}  loss {run / n:.4f}  psnr(last batch) {psnr(J.detach(), clean):.2f}"
         if vdl is not None:
-            vp = evaluate(model, vdl, dev)
+            vp = evaluate(model, vdl, dev, amp=use_amp)
             msg += f"  val PSNR {vp:.2f}"
             if vp > best:
                 best = vp
@@ -342,6 +355,9 @@ if __name__ == "__main__":
                    help="training resolution, multiples of 32 (e.g. 256 320)")
     t.add_argument("--max_train", type=int, default=None, help="use only this many training pairs")
     t.add_argument("--max_val", type=int, default=None, help="use only this many validation pairs")
+    t.add_argument("--amp", action="store_true", help="fp16 mixed precision (faster on T4)")
+    t.add_argument("--lr", type=float, default=1e-5, help="backbone (ViT) learning rate")
+    t.add_argument("--lr_head", type=float, default=None, help="decoder/head learning rate (default = --lr)")
     t.add_argument("--smoke_w", type=float, default=None, help="smoke-map loss weight (0 to disable)")
     t.add_argument("--epochs", type=int, default=300)
     t.add_argument("--bs", type=int, default=8)
