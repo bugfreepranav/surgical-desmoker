@@ -13,8 +13,8 @@ Solo PyTorch reimplementation of:
 
 - **Phase 1 — Image Studio (`app/`, `run_app.py`):** Implemented (FastAPI backend + static web UI + unit/API tests).
 - **Model Weights, Datasets & Results:** **None are present in this repository yet.** `trained_models/`, `app/uploads/checkpoints/`, and `results/` are empty, and `data/` contains only Python modules. No training metrics or benchmark scores are reported here.
-- **Default Runtime Mode:** Launching `python run_app.py` without a checkpoint starts in **`demo_untrained` mode** (the full ViT-B + DPT pipeline executes live with untrained weights until you load a `.pt`/`.pth`/`.ckpt` checkpoint).
-- **Phase 2 — Video Pipeline:** Placeholder only (not implemented yet).
+- **Default Runtime Mode:** Launching `python run_app.py` or `python batch_desmoke.py` without a checkpoint starts in **`demo_untrained` mode** (the full ViT-B + DPT pipeline executes live with untrained weights until you load a `.pt`/`.pth`/`.ckpt` checkpoint).
+- **Phase 2 — Batch CLI & Video Pipeline:** **Batch image CLI (`batch_desmoke.py`) is implemented**; video decoding, temporal consistency, and video export remain placeholders (not implemented yet).
 - **Phase 3 — Real-Time Low-Latency Streaming:** Placeholder only (not implemented yet).
 
 ---
@@ -34,6 +34,7 @@ During minimally invasive laparoscopic and robotic surgery, electrosurgical inst
   - **Paired Mode:** `PairedDataset` (`surgical_desmoker.py`) for real smoky/clean frame pairs matched by filename stem.
 - **Phase 1 Web App (`app/`):** Single-server FastAPI backend + static frontend with upload/drag-drop/`Ctrl+V` input, synthetic sample generator, interactive split-compare slider, clean/smoke/heatmap views, checkpoint auto-detection and upload, and per-stage timing telemetry.
 - **Evaluation CLI (`eval_metrics.py`):** Pure-NumPy PSNR/SSIM comparison between predicted desmoked frames and clean ground-truth folders (no extra deps beyond `numpy` and `Pillow`).
+- **Phase 2 Batch CLI (`batch_desmoke.py`):** Folder-level image desmoking reusing `DesmokeEngine` with per-file error isolation, overwrite protection, progress summary, and explicit `demo_untrained` warnings.
 
 ---
 
@@ -72,11 +73,13 @@ With transmission $t = \frac{1}{K + 1}$ and scattered airlight $A(1 - t) = \frac
 ├── tests/
 │   ├── conftest.py
 │   ├── test_api.py          # FastAPI endpoint and checkpoint security tests
+│   ├── test_batch.py        # Phase 2 batch CLI unit and subprocess tests
 │   ├── test_engine.py       # DesmokeEngine and checkpoint loading tests
 │   └── test_metrics.py      # PSNR/SSIM unit and eval_metrics.py CLI tests
 ├── utils/
 │   ├── __init__.py
 │   └── metrics.py           # calc_psnr (torch) + compute_psnr / compute_ssim (numpy)
+├── batch_desmoke.py         # Phase 2 batch folder desmoking CLI (reuses DesmokeEngine)
 ├── eval_metrics.py          # Folder-level PSNR/SSIM evaluation CLI
 ├── main.py                  # Modular AMP training loop (AdamW + CosineAnnealingLR)
 ├── option.py                # CLI argument parser for main.py / test.py
@@ -148,7 +151,27 @@ python test.py --ckpt trained_models/latest.pt --test_image smoky.png --out_dir 
 
 Public dataset candidates (with licence/access notes and unverified items flagged) are listed in [docs/DATASETS.md](docs/DATASETS.md).
 
-### 3. PSNR / SSIM Evaluation CLI
+### 3. Batch Image Desmoking CLI (Phase 2)
+
+Process a folder of images (including nested subdirectories) through `DesmokeEngine` without overwriting existing outputs unless `--overwrite` is passed:
+
+```bash
+# Show all options
+python batch_desmoke.py --help
+
+# Run on a folder (prints WARNING in demo_untrained mode if no checkpoint is loaded)
+python batch_desmoke.py --in_dir path/to/smoky_frames --out_dir path/to/desmoked_out
+
+# With trained checkpoint, smoke map outputs, and overwrite enabled
+python batch_desmoke.py \
+  --in_dir path/to/smoky_frames --out_dir path/to/desmoked_out \
+  --ckpt trained_models/best_checkpoint.pt --output_format png \
+  --save_smoke_map --overwrite
+```
+
+Outputs preserve relative subdirectory paths as `{stem}_clean.{png|jpeg|webp}` (and `{stem}_smoke.png` when `--save_smoke_map` is passed). One corrupt image logs `FAIL` and does not abort the remaining files.
+
+### 4. PSNR / SSIM Evaluation CLI
 
 Compare a folder of desmoked predictions against clean ground-truth images matched by filename stem:
 
@@ -173,7 +196,7 @@ Outputs per-image and mean PSNR (dB) and SSIM, reporting unmatched image counts.
 ```bash
 # Windows PowerShell (or activate .venv first and run pytest / ruff directly)
 .\.venv\Scripts\python.exe -m pytest -v
-.\.venv\Scripts\python.exe -m ruff check app tests run_app.py eval_metrics.py utils
+.\.venv\Scripts\python.exe -m ruff check app tests run_app.py batch_desmoke.py eval_metrics.py utils
 ```
 
 ---
@@ -181,7 +204,7 @@ Outputs per-image and mean PSNR (dB) and SSIM, reporting unmatched image counts.
 ## Roadmap
 
 - **Phase 1 — Image Studio (Done):** FastAPI backend, static UI, checkpoint auto-detection/upload, latency telemetry, and unit/API tests (`demo_untrained` until trained weights are added).
-- **Phase 2 — Video Pipeline (Planned placeholder):** Video upload/decoding, batch frame processing, temporal consistency, and video export.
+- **Phase 2 — Batch CLI & Video Pipeline (Partial):** Batch image CLI (`batch_desmoke.py`) is **done**; video upload/decoding, temporal consistency, and video export remain **planned placeholders**.
 - **Phase 3 — Real-Time Low-Latency Streaming (Planned placeholder):** Live stream input (e.g. WebSocket/WebRTC), GPU optimization (FP16/BF16, `torch.compile`, ONNX/TensorRT), and low-latency targets.
 
 Known bugs and risks from static review of `app/`, `eval_metrics.py`, and `utils/` are tracked in [docs/BUG_REVIEW.md](docs/BUG_REVIEW.md).
