@@ -113,6 +113,31 @@ Outputs both:
 
 ---
 
+## 🌐 Combined Web App (Phase 1: Image Studio)
+
+Run the unified FastAPI backend + frontend UI locally on a single server:
+
+```bash
+# 1. Create virtual environment and install app dependencies
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements-app.txt
+
+# 2. Launch the combined app (defaults to http://127.0.0.1:8000)
+python run_app.py
+
+# Or specify a trained checkpoint path directly:
+python run_app.py --ckpt trained_models/best_checkpoint.pt
+```
+
+Features:
+- **Single-Image Desmoking**: Upload, drag-and-drop, or paste (`Ctrl+V`) a smoky image to inspect the restored clean frame `J`, grayscale smoke map `S`, and thermal smoke heatmap.
+- **Interactive Split Comparison**: Drag-to-wipe before/after slider, side-by-side view, and instant PNG/JPEG/WEBP downloads.
+- **Checkpoint Auto-Detection**: Automatically detects whether a `.pt` checkpoint was saved from `models/desmoker.py` or `surgical_desmoker.py` and infers its training resolution from `vit.pos_embed`. Falls back cleanly to demo mode when `trained_models/` is empty.
+- **Latency Telemetry**: Measures per-stage preprocessing, model inference, postprocessing, and estimated throughput (`FPS`) as the baseline for upcoming video and real-time streaming phases.
+
+---
+
 ## 📊 Status
 Work in progress. Reimplementation built directly from paper specifications.
 

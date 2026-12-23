@@ -12,9 +12,21 @@ trained_models/*.pt
 # Output directories
 results/
 runs/
+app/uploads/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+
+# Local datasets
+datasets/
+data/clean_frames/
+data/smoky/
+data/clean/
 
 # Environments
 .env
+.env.*
 .venv
 env/
 venv/
