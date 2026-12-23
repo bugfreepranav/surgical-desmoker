@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Surgical Desmoker Studio — Phase 1: Image Pipeline</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">SD</div>
+        <div>
+          <h1>Surgical Desmoker</h1>
+          <p class="subtitle">ViT-B (MAE) + DPT Physical Atmospheric Restoration</p>
+        </div>
+      </div>
+
+      <nav class="phase-stepper" aria-label="Project roadmap phases">
+        <div class="phase-pill active" title="Current phase: single-image upload and desmoking">
+          <span class="phase-dot"></span>
+          1. Image Studio
+        </div>
+        <div class="phase-arrow" aria-hidden="true">→</div>
+        <div class="phase-pill upcoming" title="Next phase: batch and uploaded video desmoking">
+          2. Video Pipeline
+        </div>
+        <div class="phase-arrow" aria-hidden="true">→</div>
+        <div class="phase-pill upcoming" title="Final phase: real-time streaming and latency optimization">
+          3. Real-Time Low-Latency
+        </div>
+      </nav>
+
+      <div class="engine-badges">
+        <span id="badge-mode" class="badge badge-warn">Loading...</span>
+        <span id="badge-device" class="badge badge-neutral">--</span>
+        <span id="badge-res" class="badge badge-neutral">--</span>
+      </div>
+    </header>
+
+    <div id="demo-banner" class="notice-banner hidden" role="status">
+      <strong>Demo Mode (Untrained Weights):</strong>
+      The full ViT-B + DPT pipeline is running live, but no trained <code>.pt</code> checkpoint is loaded yet.
+      Upload your trained checkpoint in the panel below or place it inside <code>trained_models/</code> for calibrated smoke removal.
+    </div>
+
+    <div id="error-toast" class="error-banner hidden" role="alert">
+      <span id="error-text"></span>
+      <button id="error-close" type="button" class="icon-btn" aria-label="Dismiss error">✕</button>
+    </div>
+
+    <main class="studio-grid">
+      <aside class="control-panel">
+        <section class="card">
+          <div class="card-header">
+            <h2>1. Input Image</h2>
+            <button id="btn-sample" type="button" class="btn btn-ghost btn-sm">Load Synthetic Sample</button>
+          </div>
+
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload smoky image">
+            <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff" hidden />
+            <div class="dropzone-inner">
+              <div class="drop-icon" aria-hidden="true">⬆</div>
+              <p class="drop-title">Drop surgical image here, click to browse, or paste (<code>Ctrl+V</code>)</p>
+              <p id="file-meta" class="drop-meta">Supports PNG, JPG, WEBP, BMP up to 25 MB</p>
+            </div>
+          </div>
+
+          <label class="toggle-row">
+            <input id="opt-synth-smoke" type="checkbox" />
+            <span>Inject synthetic smoke onto uploaded clean image (test mode)</span>
+          </label>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>2. Inference Controls</h2>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>Inference Resolution</span>
+              <select id="opt-resolution">
+                <option value="native">Model Native (Auto)</option>
+                <option value="512x640">512 × 640 (Paper Standard)</option>
+                <option value="384x480">384 × 480 (Balanced)</option>
+                <option value="256x320">256 × 320 (Fast Preview)</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Output Format</span>
+              <select id="opt-format">
+                <option value="png">PNG (Lossless)</option>
+                <option value="jpeg">JPEG (92% Quality)</option>
+                <option value="webp">WEBP (92% Quality)</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="toggle-row">
+            <input id="opt-preserve-aspect" type="checkbox" />
+            <span>Preserve aspect ratio (edge-pad instead of direct resize)</span>
+          </label>
+
+          <button id="btn-desmoke" type="button" class="btn btn-primary btn-full" disabled>
+            <span id="btn-desmoke-label">De-Smoke Image</span>
+          </button>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>3. Model &amp; Checkpoint</h2>
+            <button id="btn-refresh-ckpts" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+          </div>
+
+          <div class="ckpt-info-grid">
+            <div><span class="muted">Variant</span><strong id="info-variant">--</strong></div>
+            <div><span class="muted">Parameters</span><strong id="info-params">--</strong></div>
+            <div><span class="muted">Active File</span><strong id="info-ckpt-name">None (Untrained)</strong></div>
+          </div>
+
+          <div class="field-row">
+            <select id="ckpt-select" aria-label="Discovered checkpoints">
+              <option value="">No checkpoints in trained_models/</option>
+            </select>
+            <button id="btn-load-selected" type="button" class="btn btn-secondary btn-sm">Load</button>
+          </div>
+
+          <div class="ckpt-actions">
+            <label class="btn btn-secondary btn-sm file-btn">
+              Upload .pt Checkpoint
+              <input id="ckpt-upload" type="file" accept=".pt,.pth,.ckpt" hidden />
+            </label>
+            <button id="btn-reset-demo" type="button" class="btn btn-ghost btn-sm">Use Demo Mode</button>
+          </div>
+        </section>
+      </aside>
+
+      <section class="viewport-area">
+        <div class="card viewport-card">
+          <div class="viewport-toolbar">
+            <div class="tabs" role="tablist" aria-label="Output inspection mode">
+              <button type="button" class="tab active" data-view="split" role="tab" aria-selected="true">Split Compare</button>
+              <button type="button" class="tab" data-view="side" role="tab" aria-selected="false">Side by Side</button>
+              <button type="button" class="tab" data-view="clean" role="tab" aria-selected="false">Clean Output (J)</button>
+              <button type="button" class="tab" data-view="smoke" role="tab" aria-selected="false">Smoke Map (S)</button>
+              <button type="button" class="tab" data-view="heatmap" role="tab" aria-selected="false">Heatmap</button>
+            </div>
+
+            <div class="download-actions">
+              <button id="btn-dl-clean" type="button" class="btn btn-secondary btn-sm" disabled>Download Clean</button>
+              <button id="btn-dl-smoke" type="button" class="btn btn-ghost btn-sm" disabled>Download Smoke Map</button>
+            </div>
+          </div>
+
+          <div id="stage-container" class="stage-container">
+            <div id="empty-state" class="empty-state">
+              <div class="empty-badge">READY FOR INPUT</div>
+              <h3>Upload an image or load a synthetic sample</h3>
+              <p>Your image is processed locally by <code>SurgicalDesmoker</code> returning the restored clean frame <code>J</code>, smoke density map <code>S</code>, and per-stage latency metrics.</p>
+            </div>
+
+            <div id="view-split" class="stage-view hidden">
+              <div id="split-frame" class="split-frame" style="--split: 50%;">
+                <img id="split-after" class="split-img" alt="Desmoked clean output" />
+                <img id="split-before" class="split-img split-before" alt="Original smoky input" />
+                <div id="split-divider" class="split-divider" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="Before and after split slider">
+                  <div class="split-handle">⇆</div>
+                </div>
+                <span class="corner-label left">Input (Smoky)</span>
+                <span class="corner-label right">Output (De-Smoked J)</span>
+              </div>
+            </div>
+
+            <div id="view-side" class="stage-view side-grid hidden">
+              <figure class="side-pane">
+                <figcaption>Input Frame (I)</figcaption>
+                <img id="side-before" alt="Input frame" />
+              </figure>
+              <figure class="side-pane">
+                <figcaption>De-Smoked Output (J)</figcaption>
+                <img id="side-after" alt="Desmoked output" />
+              </figure>
+            </div>
+
+            <div id="view-single" class="stage-view single-pane hidden">
+              <img id="single-img" alt="Selected output view" />
+            </div>
+
+            <div id="processing-overlay" class="processing-overlay hidden">
+              <div class="spinner"></div>
+              <p>Running ViT-B + DPT restoration...</p>
+            </div>
+          </div>
+        </div>
+
+        <section class="telemetry-strip" aria-label="Inference performance telemetry">
+          <div class="metric-card">
+            <span class="metric-label">Total Latency</span>
+            <strong id="m-total" class="metric-value">--</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Model Inference</span>
+            <strong id="m-inf" class="metric-value">--</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Pre / Post</span>
+            <strong id="m-prepost" class="metric-value">--</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Throughput Est.</span>
+            <strong id="m-fps" class="metric-value">--</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Smoke Coverage / Mean S</span>
+            <strong id="m-smoke" class="metric-value">--</strong>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">Dimensions (In → Model)</span>
+            <strong id="m-dims" class="metric-value">--</strong>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
