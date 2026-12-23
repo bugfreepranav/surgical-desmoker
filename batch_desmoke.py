@@ -46,20 +46,8 @@ def _discover_images(in_dir: Path) -> list[Path]:
     )
 
 
-def run_batch(
-    in_dir: Path,
-    out_dir: Path,
-    engine: DesmokeEngine,
-    output_format: OutputFormat = "png",
-    overwrite: bool = False,
-    preserve_aspect: bool = False,
-    save_smoke_map: bool = False,
-    target_size: tuple[int, int] | None = None,
-) -> BatchSummary:
-    """Process all supported images under ``in_dir`` into ``out_dir`` with per-file isolation."""
-    files = _discover_images(in_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
+def log_engine_status(engine: DesmokeEngine) -> tuple[str, str | None, str]:
+    """Print active engine configuration and warn clearly in demo_untrained mode."""
     status = engine.get_status()
     mode = str(status["mode"])
     ckpt_name = status["checkpoint_name"]
@@ -74,6 +62,24 @@ def run_batch(
             "WARNING: Running in demo_untrained mode (no trained checkpoint loaded). "
             "Outputs are untrained pipeline outputs, not calibrated desmoked results."
         )
+    return mode, ckpt_name, device
+
+
+def run_batch(
+    in_dir: Path,
+    out_dir: Path,
+    engine: DesmokeEngine,
+    output_format: OutputFormat = "png",
+    overwrite: bool = False,
+    preserve_aspect: bool = False,
+    save_smoke_map: bool = False,
+    target_size: tuple[int, int] | None = None,
+) -> BatchSummary:
+    """Process all supported images under ``in_dir`` into ``out_dir`` with per-file isolation."""
+    files = _discover_images(in_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    mode, ckpt_name, device = log_engine_status(engine)
 
     if not files:
         print(f"No supported images found in {in_dir}.")

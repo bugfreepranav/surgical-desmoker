@@ -13,8 +13,8 @@ Solo PyTorch reimplementation of:
 
 - **Phase 1 — Image Studio (`app/`, `run_app.py`):** Implemented (FastAPI backend + static web UI + unit/API tests).
 - **Model Weights, Datasets & Results:** **None are present in this repository yet.** `trained_models/`, `app/uploads/checkpoints/`, and `results/` are empty, and `data/` contains only Python modules. No training metrics or benchmark scores are reported here.
-- **Default Runtime Mode:** Launching `python run_app.py` or `python batch_desmoke.py` without a checkpoint starts in **`demo_untrained` mode** (the full ViT-B + DPT pipeline executes live with untrained weights until you load a `.pt`/`.pth`/`.ckpt` checkpoint).
-- **Phase 2 — Batch CLI & Video Pipeline:** **Batch image CLI (`batch_desmoke.py`) is implemented**; video decoding, temporal consistency, and video export remain placeholders (not implemented yet).
+- **Default Runtime Mode:** Launching `python run_app.py`, `python batch_desmoke.py`, or `python video_desmoke.py` without a checkpoint starts in **`demo_untrained` mode** (the full ViT-B + DPT pipeline executes live with untrained weights until you load a `.pt`/`.pth`/`.ckpt` checkpoint).
+- **Phase 2 — Batch & Video CLIs:** **Batch image CLI (`batch_desmoke.py`) and frame-by-frame video CLI (`video_desmoke.py`) are implemented** (video file I/O requires optional `opencv-python` from `surgical-desmoker/requirements.txt`; no audio copying or temporal smoothing yet).
 - **Phase 3 — Real-Time Low-Latency Streaming:** Placeholder only (not implemented yet).
 
 ---
@@ -35,6 +35,7 @@ During minimally invasive laparoscopic and robotic surgery, electrosurgical inst
 - **Phase 1 Web App (`app/`):** Single-server FastAPI backend + static frontend with upload/drag-drop/`Ctrl+V` input, synthetic sample generator, interactive split-compare slider, clean/smoke/heatmap views, checkpoint auto-detection and upload, and per-stage timing telemetry.
 - **Evaluation CLI (`eval_metrics.py`):** Pure-NumPy PSNR/SSIM comparison between predicted desmoked frames and clean ground-truth folders (no extra deps beyond `numpy` and `Pillow`).
 - **Phase 2 Batch CLI (`batch_desmoke.py`):** Folder-level image desmoking reusing `DesmokeEngine` with per-file error isolation, overwrite protection, progress summary, and explicit `demo_untrained` warnings.
+- **Phase 2 Video CLI (`video_desmoke.py`):** Frame-by-frame video desmoking reusing `DesmokeEngine` and `log_engine_status` (preserving FPS/resolution via optional `opencv-python`, atomic temp-file writes, clear error if `cv2` or codec is unavailable).
 
 ---
 
@@ -75,7 +76,8 @@ With transmission $t = \frac{1}{K + 1}$ and scattered airlight $A(1 - t) = \frac
 │   ├── test_api.py          # FastAPI endpoint and checkpoint security tests
 │   ├── test_batch.py        # Phase 2 batch CLI unit and subprocess tests
 │   ├── test_engine.py       # DesmokeEngine and checkpoint loading tests
-│   └── test_metrics.py      # PSNR/SSIM unit and eval_metrics.py CLI tests
+│   ├── test_metrics.py      # PSNR/SSIM unit and eval_metrics.py CLI tests
+│   └── test_video.py        # Phase 2 video frame pipeline and mocked cv2 tests
 ├── utils/
 │   ├── __init__.py
 │   └── metrics.py           # calc_psnr (torch) + compute_psnr / compute_ssim (numpy)
@@ -87,6 +89,7 @@ With transmission $t = \frac{1}{K + 1}$ and scattered airlight $A(1 - t) = \frac
 ├── run_app.py               # Launcher for the combined FastAPI + static UI app
 ├── surgical_desmoker.py     # Standalone single-file implementation (synthetic + paired train/infer)
 ├── test.py                  # Single-image CLI inference saving clean and smoke maps
+├── video_desmoke.py         # Phase 2 frame-by-frame video desmoking CLI (optional cv2)
 └── surgical-desmoker/       # Legacy nested copy of core scripts + requirements.txt
 ```
 
@@ -171,7 +174,25 @@ python batch_desmoke.py \
 
 Outputs preserve relative subdirectory paths as `{stem}_clean.{png|jpeg|webp}` (and `{stem}_smoke.png` when `--save_smoke_map` is passed). One corrupt image logs `FAIL` and does not abort the remaining files.
 
-### 4. PSNR / SSIM Evaluation CLI
+### 4. Video Desmoking CLI (Phase 2)
+
+Requires optional `opencv-python` (listed in `surgical-desmoker/requirements.txt`, not installed in `.venv` by default):
+
+```bash
+# Optional dependency for reading/writing video files
+pip install opencv-python
+
+# Show all options
+python video_desmoke.py --help
+
+# Process a video preserving FPS and frame resolution (no audio track copied)
+python video_desmoke.py --in_video path/to/smoky.mp4 --out_video path/to/clean.mp4 \
+  --ckpt trained_models/best_checkpoint.pt --codec mp4v
+```
+
+Without a checkpoint, `video_desmoke.py` runs in `demo_untrained` mode and prints a `WARNING`. Real video encoding/decoding was not verified in this environment because `cv2` and `ffmpeg` are absent; the OpenCV-free frame pipeline is unit-tested in `tests/test_video.py`.
+
+### 5. PSNR / SSIM Evaluation CLI
 
 Compare a folder of desmoked predictions against clean ground-truth images matched by filename stem:
 
@@ -196,7 +217,7 @@ Outputs per-image and mean PSNR (dB) and SSIM, reporting unmatched image counts.
 ```bash
 # Windows PowerShell (or activate .venv first and run pytest / ruff directly)
 .\.venv\Scripts\python.exe -m pytest -v
-.\.venv\Scripts\python.exe -m ruff check app tests run_app.py batch_desmoke.py eval_metrics.py utils
+.\.venv\Scripts\python.exe -m ruff check app tests run_app.py batch_desmoke.py video_desmoke.py eval_metrics.py utils
 ```
 
 ---
@@ -204,7 +225,7 @@ Outputs per-image and mean PSNR (dB) and SSIM, reporting unmatched image counts.
 ## Roadmap
 
 - **Phase 1 — Image Studio (Done):** FastAPI backend, static UI, checkpoint auto-detection/upload, latency telemetry, and unit/API tests (`demo_untrained` until trained weights are added).
-- **Phase 2 — Batch CLI & Video Pipeline (Partial):** Batch image CLI (`batch_desmoke.py`) is **done**; video upload/decoding, temporal consistency, and video export remain **planned placeholders**.
+- **Phase 2 — Batch & Video CLIs (Done for CLIs; partial overall):** Batch image CLI (`batch_desmoke.py`) and frame-by-frame video CLI (`video_desmoke.py`, optional `opencv-python`) are implemented; temporal consistency, audio preservation, and web-UI video upload remain future work.
 - **Phase 3 — Real-Time Low-Latency Streaming (Planned placeholder):** Live stream input (e.g. WebSocket/WebRTC), GPU optimization (FP16/BF16, `torch.compile`, ONNX/TensorRT), and low-latency targets.
 
 Known bugs and risks from static review of `app/`, `eval_metrics.py`, and `utils/` are tracked in [docs/BUG_REVIEW.md](docs/BUG_REVIEW.md).
