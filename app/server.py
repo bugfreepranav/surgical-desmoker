@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import re
 import tempfile
@@ -9,7 +11,16 @@ from typing import Annotated, Literal
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -36,7 +47,9 @@ from app.schemas import (
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_IMAGE_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_STREAM_FRAME_BYTES = 4 * 1024 * 1024
 MAX_CKPT_UPLOAD_BYTES = 1024 * 1024 * 1024
+VALID_OUTPUT_FORMATS: set[str] = {"png", "jpeg", "webp"}
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -374,6 +387,206 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
             "X-Model-Variant": str(status["model_variant"]),
         }
         return Response(content=raw_bytes, media_type=f"image/{output_format}", headers=headers)
+
+    def _parse_stream_params(websocket: WebSocket) -> tuple[OutputFormat, bool, tuple[int, int] | None]:
+        qp = websocket.query_params
+        output_format = qp.get("output_format", "jpeg")
+        if output_format not in VALID_OUTPUT_FORMATS:
+            raise ValueError(f"Unsupported output_format '{output_format}'; expected png, jpeg, or webp.")
+        preserve_aspect = qp.get("preserve_aspect", "false").lower() in ("1", "true", "yes")
+        raw_h = qp.get("target_h")
+        raw_w = qp.get("target_w")
+        if (raw_h is None) != (raw_w is None):
+            raise ValueError("Both target_h and target_w query parameters must be provided together.")
+        target_size: tuple[int, int] | None = None
+        if raw_h is not None and raw_w is not None:
+            try:
+                th, tw = int(raw_h), int(raw_w)
+            except ValueError as exc:
+                raise ValueError("target_h and target_w must be integers.") from exc
+            if th <= 0 or tw <= 0 or th % 32 != 0 or tw % 32 != 0:
+                raise ValueError("target_h and target_w must be positive multiples of 32.")
+            if th > MAX_MODEL_DIM or tw > MAX_MODEL_DIM:
+                raise ValueError(f"target_h and target_w must not exceed {MAX_MODEL_DIM}.")
+            target_size = (th, tw)
+        return output_format, preserve_aspect, target_size  # type: ignore[return-value]
+
+    def _process_stream_frame(
+        eng: DesmokeEngine,
+        raw_bytes: bytes,
+        output_format: OutputFormat,
+        preserve_aspect: bool,
+        target_size: tuple[int, int] | None,
+    ) -> dict:
+        pil_img = decode_image_bytes(raw_bytes)
+        result = eng.infer_rgb_array(
+            np.asarray(pil_img),
+            target_size=target_size,
+            preserve_aspect=preserve_aspect,
+        )
+        clean_url, _ = encode_rgb_to_data_url(result.clean_rgb, fmt=output_format)
+        fps = round(1000.0 / max(result.total_ms, 1e-3), 2)
+        status = eng.get_status()
+        return {
+            "mode": status["mode"],
+            "output_format": output_format,
+            "original_size": {"width": result.original_width, "height": result.original_height},
+            "model_size": {"width": result.model_width, "height": result.model_height},
+            "timings": {
+                "preprocess_ms": result.preprocess_ms,
+                "inference_ms": result.inference_ms,
+                "postprocess_ms": result.postprocess_ms,
+                "total_ms": result.total_ms,
+                "estimated_fps": fps,
+            },
+            "image": clean_url,
+        }
+
+    @app.websocket("/ws/desmoke")
+    async def ws_desmoke(websocket: WebSocket):
+        eng = getattr(websocket.app.state, "engine", None)
+        if eng is None:
+            await websocket.close(code=1011, reason="Inference engine is not initialized.")
+            return
+
+        try:
+            output_format, preserve_aspect, target_size = _parse_stream_params(websocket)
+        except ValueError as exc:
+            await websocket.close(code=1008, reason=str(exc))
+            return
+
+        await websocket.accept()
+        status = await run_in_threadpool(eng.get_status)
+        status_payload = {
+            "type": "status",
+            "mode": status["mode"],
+            "device": status["device"],
+            "model_variant": status["model_variant"],
+            "img_h": status["img_h"],
+            "img_w": status["img_w"],
+            "checkpoint_name": status["checkpoint_name"],
+            "max_frame_bytes": MAX_STREAM_FRAME_BYTES,
+            "backpressure": "drop_oldest",
+        }
+        if status["mode"] == "demo_untrained":
+            status_payload["warning"] = (
+                "demo_untrained: untrained weights loaded; outputs are not calibrated desmoking "
+                "and latency is not real-time validated."
+            )
+        await websocket.send_json(status_payload)
+
+        # Single-slot latest-frame mailbox implements drop_oldest backpressure.
+        latest_frame: tuple[int, bytes] | None = None
+        frame_ready = asyncio.Event()
+        dropped_frames = 0
+        seq_counter = 0
+        stop_event = asyncio.Event()
+        send_lock = asyncio.Lock()
+
+        async def _safe_send_json(payload: dict) -> bool:
+            async with send_lock:
+                try:
+                    await websocket.send_json(payload)
+                    return True
+                except (WebSocketDisconnect, RuntimeError):
+                    stop_event.set()
+                    return False
+
+        async def _receiver() -> None:
+            nonlocal latest_frame, dropped_frames, seq_counter
+            while not stop_event.is_set():
+                try:
+                    message = await websocket.receive()
+                except (WebSocketDisconnect, RuntimeError):
+                    stop_event.set()
+                    break
+
+                if message.get("type") == "websocket.disconnect":
+                    stop_event.set()
+                    break
+                if message.get("text") is not None:
+                    if not await _safe_send_json(
+                        {
+                            "type": "error",
+                            "code": "invalid_frame_type",
+                            "detail": "Expected binary image frame bytes.",
+                        }
+                    ):
+                        break
+                    continue
+
+                raw_bytes = message.get("bytes")
+                if raw_bytes is None:
+                    continue
+                if len(raw_bytes) == 0:
+                    if not await _safe_send_json(
+                        {"type": "error", "code": "empty_frame", "detail": "Frame payload is empty."}
+                    ):
+                        break
+                    continue
+                if len(raw_bytes) > MAX_STREAM_FRAME_BYTES:
+                    if not await _safe_send_json(
+                        {
+                            "type": "error",
+                            "code": "frame_too_large",
+                            "detail": f"Frame exceeds {MAX_STREAM_FRAME_BYTES} byte streaming limit.",
+                        }
+                    ):
+                        break
+                    continue
+
+                seq_counter += 1
+                if latest_frame is not None:
+                    dropped_frames += 1
+                latest_frame = (seq_counter, raw_bytes)
+                frame_ready.set()
+
+        async def _worker() -> None:
+            nonlocal latest_frame
+            while not stop_event.is_set():
+                await frame_ready.wait()
+                frame_ready.clear()
+                if stop_event.is_set() or latest_frame is None:
+                    continue
+                seq_id, raw_bytes = latest_frame
+                latest_frame = None
+                try:
+                    frame_data = await run_in_threadpool(
+                        _process_stream_frame,
+                        eng,
+                        raw_bytes,
+                        output_format,
+                        preserve_aspect,
+                        target_size,
+                    )
+                except ValueError as exc:
+                    if not await _safe_send_json(
+                        {"type": "error", "code": "invalid_frame", "seq": seq_id, "detail": str(exc)}
+                    ):
+                        break
+                    continue
+
+                payload = {
+                    "type": "frame",
+                    "seq": seq_id,
+                    "dropped_frames": dropped_frames,
+                    **frame_data,
+                }
+                if not await _safe_send_json(payload):
+                    break
+
+        recv_task = asyncio.create_task(_receiver())
+        work_task = asyncio.create_task(_worker())
+        try:
+            _, pending = await asyncio.wait({recv_task, work_task}, return_when=asyncio.FIRST_COMPLETED)
+            stop_event.set()
+            frame_ready.set()
+            for task in pending:
+                task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.gather(recv_task, work_task, return_exceptions=True)
+        finally:
+            latest_frame = None
 
     return app
 

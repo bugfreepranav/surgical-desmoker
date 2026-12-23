@@ -15,7 +15,7 @@ Solo PyTorch reimplementation of:
 - **Model Weights, Datasets & Results:** **None are present in this repository yet.** `trained_models/`, `app/uploads/checkpoints/`, and `results/` are empty, and `data/` contains only Python modules. No training metrics or benchmark scores are reported here.
 - **Default Runtime Mode:** Launching `python run_app.py`, `python batch_desmoke.py`, or `python video_desmoke.py` without a checkpoint starts in **`demo_untrained` mode** (the full ViT-B + DPT pipeline executes live with untrained weights until you load a `.pt`/`.pth`/`.ckpt` checkpoint).
 - **Phase 2 — Batch & Video CLIs:** **Batch image CLI (`batch_desmoke.py`) and frame-by-frame video CLI (`video_desmoke.py`) are implemented** (video file I/O requires optional `opencv-python` from `surgical-desmoker/requirements.txt`; no audio copying or temporal smoothing yet).
-- **Phase 3 — Real-Time Low-Latency Streaming:** Placeholder only (not implemented yet).
+- **Phase 3 — Real-Time Low-Latency Streaming:** **WebSocket streaming scaffold (`WS /ws/desmoke`) implemented** with `drop_oldest` backpressure, 4 MB max frame cap, and `demo_untrained` signalling (see [docs/STREAMING.md](docs/STREAMING.md)). **No UI hook-up, no real-time FPS claim, and no GPU optimization** (FP16/`torch.compile`/ONNX/TensorRT) yet.
 
 ---
 
@@ -36,6 +36,7 @@ During minimally invasive laparoscopic and robotic surgery, electrosurgical inst
 - **Evaluation CLI (`eval_metrics.py`):** Pure-NumPy PSNR/SSIM comparison between predicted desmoked frames and clean ground-truth folders (no extra deps beyond `numpy` and `Pillow`).
 - **Phase 2 Batch CLI (`batch_desmoke.py`):** Folder-level image desmoking reusing `DesmokeEngine` with per-file error isolation, overwrite protection, progress summary, and explicit `demo_untrained` warnings.
 - **Phase 2 Video CLI (`video_desmoke.py`):** Frame-by-frame video desmoking reusing `DesmokeEngine` and `log_engine_status` (preserving FPS/resolution via optional `opencv-python`, atomic temp-file writes, clear error if `cv2` or codec is unavailable).
+- **Phase 3 Streaming Scaffold (`WS /ws/desmoke`):** Binary-frame WebSocket endpoint in `app/server.py` reusing `DesmokeEngine`, with `drop_oldest` backpressure, 4 MB frame limit, error signalling, and clean disconnect teardown (see [docs/STREAMING.md](docs/STREAMING.md)).
 
 ---
 
@@ -66,7 +67,10 @@ With transmission $t = \frac{1}{K + 1}$ and scattered airlight $A(1 - t) = \frac
 │   └── synthesizer.py       # GPUSmokeSynthesizer (multi-octave fractal smoke blending)
 ├── docs/
 │   ├── BUG_REVIEW.md        # Static bug review of app/, eval_metrics.py, utils/
-│   └── DATASETS.md          # Shortlist of public laparoscopic/endoscopic desmoking datasets
+│   ├── DATASETS.md          # Shortlist of public laparoscopic/endoscopic desmoking datasets
+│   ├── MERGE_PLAN.md        # Stacked agent/* branch reconciliation plan vs origin/master
+│   ├── STREAMING.md         # Phase 3 WS /ws/desmoke API contract and caveats
+│   └── TRAINING.md          # Training guide for train.py + checkpoint loading
 ├── models/
 │   ├── __init__.py
 │   ├── desmoker.py          # ViT-B (MAE) + DPTDecoder + FusionBlock + DesmokeHead
@@ -77,6 +81,8 @@ With transmission $t = \frac{1}{K + 1}$ and scattered airlight $A(1 - t) = \frac
 │   ├── test_batch.py        # Phase 2 batch CLI unit and subprocess tests
 │   ├── test_engine.py       # DesmokeEngine and checkpoint loading tests
 │   ├── test_metrics.py      # PSNR/SSIM unit and eval_metrics.py CLI tests
+│   ├── test_stream.py       # Phase 3 WebSocket streaming, backpressure, and error tests
+│   ├── test_training.py     # train.py config, dataset error, and dry-run tests
 │   └── test_video.py        # Phase 2 video frame pipeline and mocked cv2 tests
 ├── utils/
 │   ├── __init__.py
@@ -89,6 +95,7 @@ With transmission $t = \frac{1}{K + 1}$ and scattered airlight $A(1 - t) = \frac
 ├── run_app.py               # Launcher for the combined FastAPI + static UI app
 ├── surgical_desmoker.py     # Standalone single-file implementation (synthetic + paired train/infer)
 ├── test.py                  # Single-image CLI inference saving clean and smoke maps
+├── train.py                 # Modular paired training scaffold + --dry_run
 ├── video_desmoke.py         # Phase 2 frame-by-frame video desmoking CLI (optional cv2)
 └── surgical-desmoker/       # Legacy nested copy of core scripts + requirements.txt
 ```
@@ -217,7 +224,7 @@ Outputs per-image and mean PSNR (dB) and SSIM, reporting unmatched image counts.
 ```bash
 # Windows PowerShell (or activate .venv first and run pytest / ruff directly)
 .\.venv\Scripts\python.exe -m pytest -v
-.\.venv\Scripts\python.exe -m ruff check app tests run_app.py batch_desmoke.py video_desmoke.py eval_metrics.py utils
+.\.venv\Scripts\python.exe -m ruff check app tests run_app.py batch_desmoke.py video_desmoke.py eval_metrics.py train.py utils
 ```
 
 ---
@@ -226,7 +233,7 @@ Outputs per-image and mean PSNR (dB) and SSIM, reporting unmatched image counts.
 
 - **Phase 1 — Image Studio (Done):** FastAPI backend, static UI, checkpoint auto-detection/upload, latency telemetry, and unit/API tests (`demo_untrained` until trained weights are added).
 - **Phase 2 — Batch & Video CLIs (Done for CLIs; partial overall):** Batch image CLI (`batch_desmoke.py`) and frame-by-frame video CLI (`video_desmoke.py`, optional `opencv-python`) are implemented; temporal consistency, audio preservation, and web-UI video upload remain future work.
-- **Phase 3 — Real-Time Low-Latency Streaming (Planned placeholder):** Live stream input (e.g. WebSocket/WebRTC), GPU optimization (FP16/BF16, `torch.compile`, ONNX/TensorRT), and low-latency targets.
+- **Phase 3 — Real-Time Low-Latency Streaming (Scaffold only):** `WS /ws/desmoke` endpoint with `drop_oldest` backpressure and 4 MB limit is implemented and tested on synthetic frames (see [docs/STREAMING.md](docs/STREAMING.md)). UI hook-up, real-time FPS targets, and GPU acceleration (FP16/BF16, `torch.compile`, ONNX/TensorRT) remain future work.
 
 Known bugs and risks from static review of `app/`, `eval_metrics.py`, and `utils/` are tracked in [docs/BUG_REVIEW.md](docs/BUG_REVIEW.md).
 
