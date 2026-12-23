@@ -116,3 +116,14 @@ def test_synthetic_sample_and_smoke_injection():
     assert smoky.shape == (256, 320, 3) and smoky.dtype == np.uint8
     assert clean.shape == (256, 320, 3) and clean.dtype == np.uint8
     assert smoke_gt.shape == (256, 320) and smoke_gt.dtype == np.uint8
+
+
+def test_explicit_missing_checkpoint_and_non_positive_target_size(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="Checkpoint file not found"):
+        DesmokeEngine(checkpoint_path=tmp_path / "missing.pt", auto_discover=False, device="cpu")
+
+    engine = DesmokeEngine(img_size=(256, 320), auto_discover=False, device="cpu")
+    sample_rgb = np.full((64, 64, 3), 128, dtype=np.uint8)
+    for bad_size in ((0, 0), (-32, 256), (256, -32)):
+        with pytest.raises(ValueError, match="positive multiples of 32"):
+            engine.infer_rgb_array(sample_rgb, target_size=bad_size)

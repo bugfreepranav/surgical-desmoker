@@ -258,6 +258,8 @@ class DesmokeEngine:
         self.synthesizer = GPUSmokeSynthesizer().to(self.device).eval()
 
         resolved_ckpt: Path | None = Path(checkpoint_path) if checkpoint_path else None
+        if resolved_ckpt is not None and not resolved_ckpt.is_file():
+            raise FileNotFoundError(f"Checkpoint file not found: {resolved_ckpt}")
         if resolved_ckpt is None and auto_discover:
             resolved_ckpt = self._discover_default_checkpoint()
 
@@ -447,8 +449,8 @@ class DesmokeEngine:
                     f"Standalone checkpoint is fixed to {self.img_size[0]}x{self.img_size[1]} "
                     "(dynamic_img_size is only enabled on modular checkpoints)."
                 )
-            if active_h % 32 != 0 or active_w % 32 != 0:
-                raise ValueError("Model height and width must be multiples of 32.")
+            if active_h <= 0 or active_w <= 0 or active_h % 32 != 0 or active_w % 32 != 0:
+                raise ValueError("Model height and width must be positive multiples of 32.")
 
             t_pre_start = time.perf_counter()
             pil_in = Image.fromarray(rgb_np)

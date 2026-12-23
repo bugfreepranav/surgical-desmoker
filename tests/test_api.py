@@ -123,6 +123,13 @@ def test_desmoke_image_validation_errors(client: TestClient):
     )
     assert bad_dim_res.status_code == 400
 
+    zero_dim_res = client.post(
+        "/api/desmoke/image",
+        files={"file": ("ok.png", valid, "image/png")},
+        data={"target_h": "0", "target_w": "0"},
+    )
+    assert zero_dim_res.status_code == 400
+
     half_dim_res = client.post(
         "/api/desmoke/image",
         files={"file": ("ok.png", valid, "image/png")},
@@ -172,5 +179,17 @@ def test_checkpoint_upload_security_and_reset(client: TestClient):
         reset_res = client.post("/api/checkpoint/load", data={"reset_demo": "true"})
         assert reset_res.status_code == 200
         assert reset_res.json()["mode"] == "demo_untrained"
+
+        # Incomplete state_dict (passes inspect_checkpoint, fails strict load) returns 400 and cleans up
+        bad_buf = io.BytesIO()
+        torch.save({"head.smoke.0.weight": torch.zeros(1, 3, 3, 3)}, bad_buf)
+        bad_name = "pytest_incomplete_modular.pt"
+        bad_target = UPLOADED_CHECKPOINTS_DIR / bad_name
+        bad_res = client.post(
+            "/api/checkpoint/load",
+            files={"file": (bad_name, bad_buf.getvalue(), "application/octet-stream")},
+        )
+        assert bad_res.status_code == 400
+        assert not bad_target.exists()
     finally:
         uploaded_target.unlink(missing_ok=True)

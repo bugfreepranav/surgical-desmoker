@@ -171,7 +171,7 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
             except HTTPException:
                 dest.unlink(missing_ok=True)
                 raise
-            except ValueError as exc:
+            except (ValueError, RuntimeError) as exc:
                 dest.unlink(missing_ok=True)
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             except Exception as exc:
@@ -182,7 +182,7 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
             resolved = _resolve_allowed_checkpoint_path(checkpoint_path)
             try:
                 return eng.load_checkpoint(resolved, override_variant=variant, override_size=override_size)
-            except ValueError as exc:
+            except (ValueError, RuntimeError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         raise HTTPException(

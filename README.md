@@ -1,148 +1,197 @@
-# Surgical Desmoking with ViT + DPT 🩺💨
+# Surgical Desmoking with ViT + DPT
 
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.0%2B-ee4c2c.svg?logo=pytorch)](https://pytorch.org/)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![arXiv](https://img.shields.io/badge/arXiv-2603.25867-b31b1b.svg)](https://arxiv.org/abs/2603.25867)
 [![Task](https://img.shields.io/badge/Task-Surgical%20Smoke%20Removal-orange.svg)]()
 
-PyTorch reimplementation of the model from:  
-**"Seeing Through Smoke: Surgical Desmoking for Improved Visual Perception" (arXiv:2603.25867)**, built from the paper text. Details not specified in the paper are implemented as marked assumptions in the codebase.
+Solo PyTorch reimplementation of:  
+**"Seeing Through Smoke: Surgical Desmoking for Improved Visual Perception" (arXiv:2603.25867)**, built from the paper text. Details not specified in the paper are implemented as marked assumptions in the code.
 
 ---
 
-## 📌 Overview
+## Current Status
 
-During minimally invasive laparoscopic and robotic surgery, electrosurgical instruments (cautery hooks, harmonic ultrasonic shears) produce thick plumes of smoke that degrade visual perception and obscure critical anatomical boundaries.
+- **Phase 1 — Image Studio (`app/`, `run_app.py`):** Implemented (FastAPI backend + static web UI + unit/API tests).
+- **Model Weights, Datasets & Results:** **None are present in this repository yet.** `trained_models/`, `app/uploads/checkpoints/`, and `results/` are empty, and `data/` contains only Python modules. No training metrics or benchmark scores are reported here.
+- **Default Runtime Mode:** Launching `python run_app.py` without a checkpoint starts in **`demo_untrained` mode** (the full ViT-B + DPT pipeline executes live with untrained weights until you load a `.pt`/`.pth`/`.ckpt` checkpoint).
+- **Phase 2 — Video Pipeline:** Placeholder only (not implemented yet).
+- **Phase 3 — Real-Time Low-Latency Streaming:** Placeholder only (not implemented yet).
 
-This project implements an end-to-end surgical desmoking framework uniting:
-- **ViT-B (MAE) Backbone**: Pretrained Vision Transformer extracting multi-scale hierarchical representations from blocks {3, 6, 9, 12}.
-- **DPT Decoder**: Dense Prediction Transformer decoder reassembling 1D patch tokens into 2D feature pyramids via cascading residual fusion blocks.
-- **`extra_block` Hook**: Pluggable hook in every fusion block for custom attention modules (e.g. prior-gated, frequency-split, specular-aware attention).
-- **Physics-Inspired DesmokeHead**: Predicts $O = [K, B]$ in $\mathbb{R}^{H \times W \times 4}$ where:
+---
+
+## Overview
+
+During minimally invasive laparoscopic and robotic surgery, electrosurgical instruments produce smoke plumes that obscure anatomical detail. This repository implements:
+
+- **ViT-B (MAE) Backbone:** `vit_base_patch16_224.mae` via `timm`, extracting multi-scale features from blocks `[2, 5, 8, 11]` (blocks 3, 6, 9, 12).
+- **DPT Decoder:** Dense Prediction Transformer decoder with `ResidualConvUnit` and `FusionBlock` modules, including an `extra_block` hook for custom attention blocks.
+- **Physics-Inspired `DesmokeHead`:** Predicts $O = [K, B] \in \mathbb{R}^{H \times W \times 4}$ where:
   $$J = K \cdot I - B + I$$
-  $$\text{Smoke Map } S = \text{conv}\left(\frac{B}{K + 1}\right)$$
-- **Joint Output**: Simultaneously recovers the clean surgical field $J$ and the dense smoke density map $S$.
-- **Dual Data Pipeline**:
-  - **Synthetic Mode**: Generates realistic electrocautery smoke on-the-fly directly on PyTorch GPU tensors (fractal Brownian turbulence, tool-tip plume dispersion, spotlight vignetting).
-  - **Paired Mode**: Supports training and evaluation on pre-paired surgical benchmarks.
+  $$S = \text{conv}\left(\frac{B}{K + 1}\right)$$
+  *(Note: `models/desmoker.py` uses `softplus(K + 1.0) + 1e-4` with `Sigmoid` on `S`; `surgical_desmoker.py` uses `(K + 1.0).clamp(min=1e-3)` with a raw `Conv2d` head.)*
+- **Data Pipelines:**
+  - **Synthetic Mode:** `CleanFrameDataset` + `GPUSmokeSynthesizer` (`data/`) and `SmokeDataset` (`surgical_desmoker.py`) for on-the-fly multi-octave fractal smoke blending.
+  - **Paired Mode:** `PairedDataset` (`surgical_desmoker.py`) for real smoky/clean frame pairs matched by filename stem.
+- **Phase 1 Web App (`app/`):** Single-server FastAPI backend + static frontend with upload/drag-drop/`Ctrl+V` input, synthetic sample generator, interactive split-compare slider, clean/smoke/heatmap views, checkpoint auto-detection and upload, and per-stage timing telemetry.
+- **Evaluation CLI (`eval_metrics.py`):** Pure-NumPy PSNR/SSIM comparison between predicted desmoked frames and clean ground-truth folders (no extra deps beyond `numpy` and `Pillow`).
 
 ---
 
-## 🔬 Mathematical Formulation
+## Mathematical Formulation
 
-The paper's head prediction formulation $O = [K, B]$ is a linear reparameterization of **Koschmieder's physical atmospheric scattering law**:
+The head formulation $O = [K, B]$ linearly reparameterizes **Koschmieder's atmospheric scattering law**:
 $$I = J \odot t + A(1 - t)$$
 
-Where:
-- $I$: Observed smoky frame
-- $J$: De-hazed clean surgical scene
-- $t$: Medium transmission map
-- $A(1 - t)$: Airlight / smoke haze veil
+Rearranging $J = K \cdot I - B + I = I \cdot (K + 1) - B$ gives:
+$$I = J \cdot \left(\frac{1}{K + 1}\right) + \frac{B}{K + 1}$$
 
-Rearranging the paper's restoration equation:
-$$J = K \cdot I - B + I = I \cdot (K + 1) - B$$
-$$\implies I = J \cdot \left(\frac{1}{K + 1}\right) + \frac{B}{K + 1}$$
-
-Comparing with Koschmieder's law reveals exact physical correspondence:
-- **Transmission map**: $t = \frac{1}{K + 1}$
-- **Scattered Airlight**: $A(1 - t) = \frac{B}{K + 1}$
-- **Smoke Density Map**: $S = \text{conv}\left(\frac{B}{K + 1}\right)$ is directly extracted from the physical airlight.
+With transmission $t = \frac{1}{K + 1}$ and scattered airlight $A(1 - t) = \frac{B}{K + 1}$.
 
 ---
 
-## 🗂 Project Structure
+## Project Structure
 
 ```text
-├── models/
-│   ├── __init__.py         # Exports SurgicalDesmoker & TotalDesmokingLoss
-│   ├── desmoker.py         # ViT-B (MAE) + DPTDecoder + FusionBlock + DesmokeHead
-│   └── losses.py           # TotalDesmokingLoss: L1(J) + 0.1*L1(S) + Perceptual
+├── app/
+│   ├── __init__.py
+│   ├── engine.py            # Thread-safe DesmokeEngine, checkpoint auto-detect & synthetic smoke
+│   ├── schemas.py           # Pydantic API response schemas
+│   ├── server.py            # FastAPI backend + static mount
+│   └── static/              # index.html, app.js, styles.css
 ├── data/
-│   ├── __init__.py         # Exports CleanFrameDataset & GPUSmokeSynthesizer
-│   ├── dataset.py          # CleanFrameDataset (512x640 bicubic, random flip)
-│   └── synthesizer.py      # GPUSmokeSynthesizer (on-the-fly GPU fractal noise & alpha blending)
+│   ├── __init__.py
+│   ├── dataset.py           # CleanFrameDataset (512x640 bilinear resize, random flip)
+│   └── synthesizer.py       # GPUSmokeSynthesizer (multi-octave fractal smoke blending)
+├── docs/
+│   ├── BUG_REVIEW.md        # Static bug review of app/, eval_metrics.py, utils/
+│   └── DATASETS.md          # Shortlist of public laparoscopic/endoscopic desmoking datasets
+├── models/
+│   ├── __init__.py
+│   ├── desmoker.py          # ViT-B (MAE) + DPTDecoder + FusionBlock + DesmokeHead
+│   └── losses.py            # TotalDesmokingLoss: L1(J) + 0.1*L1(S) + 0.04*Perceptual(VGG16)
+├── tests/
+│   ├── conftest.py
+│   ├── test_api.py          # FastAPI endpoint and checkpoint security tests
+│   ├── test_engine.py       # DesmokeEngine and checkpoint loading tests
+│   └── test_metrics.py      # PSNR/SSIM unit and eval_metrics.py CLI tests
 ├── utils/
-│   ├── __init__.py         # Exports calc_psnr
-│   └── metrics.py          # PSNR & evaluation helpers
-├── option.py               # Argument parser & hyperparameter configuration
-├── main.py                 # Mixed-precision training orchestrator (AdamW + CosineAnnealing)
-├── test.py                 # Single/batch inference saving clean and smoke maps
-├── surgical_desmoker.py    # Standalone single-file paper reimplementation
-└── requirements.txt
+│   ├── __init__.py
+│   └── metrics.py           # calc_psnr (torch) + compute_psnr / compute_ssim (numpy)
+├── eval_metrics.py          # Folder-level PSNR/SSIM evaluation CLI
+├── main.py                  # Modular AMP training loop (AdamW + CosineAnnealingLR)
+├── option.py                # CLI argument parser for main.py / test.py
+├── requirements-app.txt     # Web app, inference, test, and lint dependencies
+├── run_app.py               # Launcher for the combined FastAPI + static UI app
+├── surgical_desmoker.py     # Standalone single-file implementation (synthetic + paired train/infer)
+├── test.py                  # Single-image CLI inference saving clean and smoke maps
+└── surgical-desmoker/       # Legacy nested copy of core scripts + requirements.txt
 ```
+
+*(Note: there is currently no root `LICENSE` file or root `requirements.txt`; use `requirements-app.txt` for the web studio and test/lint tooling.)*
 
 ---
 
-## 🚀 Installation
+## Installation
 
 ```bash
 git clone https://github.com/bugfreepranav/surgical-desmoker.git
 cd surgical-desmoker
-pip install torch torchvision timm pillow numpy
-```
 
----
-
-## ⚡ Usage
-
-### 1. Architecture & Smoke Test
-```bash
-python surgical_desmoker.py test
-```
-
-### 2. Training (Synthetic On-the-Fly GPU Smoke)
-```bash
-# Using the standalone script
-python surgical_desmoker.py train --clean_dir /path/to/clean_frames --epochs 300 --bs 8
-
-# Or using the modular training orchestrator
-python main.py --clean_dir /path/to/clean_frames --epochs 300 --batch_size 4
-```
-
-### 3. Inference
-```bash
-# Standalone inference
-python surgical_desmoker.py infer --ckpt desmoker.pt --image smoky.png --out clean.png
-
-# Modular inference
-python test.py --ckpt trained_models/latest.pt --test_image smoky.png --out_dir ./results
-```
-Outputs both:
-- `{image}_clean.png`: Restored smoke-free surgical scene.
-- `{image}_smoke.png`: Estimated smoke density map.
-
----
-
-## 🌐 Combined Web App (Phase 1: Image Studio)
-
-Run the unified FastAPI backend + frontend UI locally on a single server:
-
-```bash
-# 1. Create virtual environment and install app dependencies
 python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements-app.txt
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# Linux / macOS:
+# source .venv/bin/activate
 
-# 2. Launch the combined app (defaults to http://127.0.0.1:8000)
+pip install -r requirements-app.txt
+```
+
+---
+
+## Usage
+
+### 1. Combined Web App (Phase 1: Image Studio)
+
+```bash
+# Default demo_untrained mode at http://127.0.0.1:8000
 python run_app.py
 
-# Or specify a trained checkpoint path directly:
+# Load an explicit trained checkpoint (fails fast if the path does not exist)
 python run_app.py --ckpt trained_models/best_checkpoint.pt
+
+# Bind custom host/port or initialize untrained demo with pretrained MAE backbone
+python run_app.py --host 127.0.0.1 --port 8000 --mae-pretrained
 ```
 
-Features:
-- **Single-Image Desmoking**: Upload, drag-and-drop, or paste (`Ctrl+V`) a smoky image to inspect the restored clean frame `J`, grayscale smoke map `S`, and thermal smoke heatmap.
-- **Interactive Split Comparison**: Drag-to-wipe before/after slider, side-by-side view, and instant PNG/JPEG/WEBP downloads.
-- **Checkpoint Auto-Detection**: Automatically detects whether a `.pt` checkpoint was saved from `models/desmoker.py` or `surgical_desmoker.py` and infers its training resolution from `vit.pos_embed`. Falls back cleanly to demo mode when `trained_models/` is empty.
-- **Latency Telemetry**: Measures per-stage preprocessing, model inference, postprocessing, and estimated throughput (`FPS`) as the baseline for upcoming video and real-time streaming phases.
+Key endpoints: `GET /`, `GET /api/health`, `GET /api/checkpoints`, `POST /api/checkpoint/load`, `POST /api/sample`, `POST /api/desmoke/image`, and `POST /api/desmoke/image/raw`.
+
+### 2. Architecture Smoke Test, Training & CLI Inference
+
+```bash
+# Architecture & synthetic smoke shape check
+python surgical_desmoker.py test
+
+# Training on synthetic smoke (standalone or modular)
+python surgical_desmoker.py train --clean_dir /path/to/clean_frames --epochs 300 --bs 8
+python main.py --clean_dir /path/to/clean_frames --epochs 300 --batch_size 4
+
+# Training on real paired data with validation PSNR and best-checkpoint saving
+python surgical_desmoker.py train \
+  --smoky_dir /path/to/train/smoky --clean_dir /path/to/train/clean \
+  --val_smoky_dir /path/to/val/smoky --val_clean_dir /path/to/val/clean \
+  --size 256 320 --epochs 50 --bs 4 --out trained_models/desmoker.pt
+
+# CLI inference
+python surgical_desmoker.py infer --ckpt trained_models/desmoker.pt --image smoky.png --out clean.png --size 256 320
+python test.py --ckpt trained_models/latest.pt --test_image smoky.png --out_dir ./results
+```
+
+Public dataset candidates (with licence/access notes and unverified items flagged) are listed in [docs/DATASETS.md](docs/DATASETS.md).
+
+### 3. PSNR / SSIM Evaluation CLI
+
+Compare a folder of desmoked predictions against clean ground-truth images matched by filename stem:
+
+```bash
+# Show all options
+python eval_metrics.py --help
+
+# Strict evaluation (fails on size or channel mismatch)
+python eval_metrics.py --pred_dir path/to/predictions --gt_dir path/to/clean_gt
+
+# Explicit resize and color conversion when inputs differ
+python eval_metrics.py --pred_dir path/to/predictions --gt_dir path/to/clean_gt \
+  --color_mode rgb --resize to-gt --win_size 11
+```
+
+Outputs per-image and mean PSNR (dB) and SSIM, reporting unmatched image counts. Identical images return `inf` PSNR and `1.0` SSIM.
 
 ---
 
-## 📊 Status
-Work in progress. Reimplementation built directly from paper specifications.
+## Testing & Linting
 
-## 📄 Citation
-If you use this work, please cite the original paper:
+```bash
+# Windows PowerShell (or activate .venv first and run pytest / ruff directly)
+.\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m ruff check app tests run_app.py eval_metrics.py utils
+```
+
+---
+
+## Roadmap
+
+- **Phase 1 — Image Studio (Done):** FastAPI backend, static UI, checkpoint auto-detection/upload, latency telemetry, and unit/API tests (`demo_untrained` until trained weights are added).
+- **Phase 2 — Video Pipeline (Planned placeholder):** Video upload/decoding, batch frame processing, temporal consistency, and video export.
+- **Phase 3 — Real-Time Low-Latency Streaming (Planned placeholder):** Live stream input (e.g. WebSocket/WebRTC), GPU optimization (FP16/BF16, `torch.compile`, ONNX/TensorRT), and low-latency targets.
+
+Known bugs and risks from static review of `app/`, `eval_metrics.py`, and `utils/` are tracked in [docs/BUG_REVIEW.md](docs/BUG_REVIEW.md).
+
+---
+
+## Citation
+
+If you use this reimplementation, please cite the original paper:
+
 ```bibtex
 @article{seeing_through_smoke_2026,
   title   = {Seeing Through Smoke: Surgical Desmoking for Improved Visual Perception},
