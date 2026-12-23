@@ -9,6 +9,7 @@ import torch
 from PIL import Image
 
 from app.engine import (
+    MAX_MODEL_DIM,
     DesmokeEngine,
     decode_image_bytes,
     infer_resolution_from_pos_embed,
@@ -127,3 +128,6 @@ def test_explicit_missing_checkpoint_and_non_positive_target_size(tmp_path: Path
     for bad_size in ((0, 0), (-32, 256), (256, -32)):
         with pytest.raises(ValueError, match="positive multiples of 32"):
             engine.infer_rgb_array(sample_rgb, target_size=bad_size)
+
+    with pytest.raises(ValueError, match=f"must not exceed {MAX_MODEL_DIM}"):
+        engine.infer_rgb_array(sample_rgb, target_size=(MAX_MODEL_DIM + 32, 256))

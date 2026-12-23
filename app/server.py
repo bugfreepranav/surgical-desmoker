@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -11,9 +12,11 @@ import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from app.engine import (
     CHECKPOINT_EXTENSIONS,
+    MAX_MODEL_DIM,
     PROJECT_ROOT,
     TRAINED_MODELS_DIR,
     UPLOADED_CHECKPOINTS_DIR,
@@ -80,6 +83,24 @@ def _get_engine(request: Request) -> DesmokeEngine:
     return engine
 
 
+async def _save_upload_to_temp(file: UploadFile, directory: Path, max_bytes: int) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, raw_tmp = tempfile.mkstemp(prefix=".upload_", suffix=".tmp", dir=directory)
+    tmp_path = Path(raw_tmp)
+    total_bytes = 0
+    try:
+        with os.fdopen(fd, "wb") as out_f:
+            while chunk := await file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(status_code=413, detail="Checkpoint exceeds 1 GB size limit.")
+                await run_in_threadpool(out_f.write, chunk)
+        return tmp_path
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
     """Create the combined FastAPI backend + static frontend application."""
 
@@ -113,11 +134,11 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
         return FileResponse(STATIC_DIR / "index.html")
 
     @app.get("/api/health", response_model=EngineStatus)
-    async def health(request: Request):
+    def health(request: Request):
         return _get_engine(request).get_status()
 
     @app.get("/api/checkpoints", response_model=CheckpointListResponse)
-    async def list_checkpoints(request: Request):
+    def list_checkpoints(request: Request):
         eng = _get_engine(request)
         status = eng.get_status()
         return {
@@ -143,10 +164,12 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail="Both img_h and img_w must be provided together.")
             if img_h <= 0 or img_w <= 0 or img_h % 32 != 0 or img_w % 32 != 0:
                 raise HTTPException(status_code=400, detail="img_h and img_w must be positive multiples of 32.")
+            if img_h > MAX_MODEL_DIM or img_w > MAX_MODEL_DIM:
+                raise HTTPException(status_code=400, detail=f"img_h and img_w must not exceed {MAX_MODEL_DIM}.")
             override_size = (img_h, img_w)
 
         if reset_demo:
-            return eng.reset_to_demo(img_size=override_size, variant=variant)
+            return await run_in_threadpool(eng.reset_to_demo, override_size, variant)
 
         if file is not None:
             safe_name = _sanitize_filename(file.filename or "uploaded_model.pt")
@@ -156,32 +179,27 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
                     detail="Unsupported checkpoint extension. Upload a .pt, .pth, or .ckpt file.",
                 )
 
-            UPLOADED_CHECKPOINTS_DIR.mkdir(parents=True, exist_ok=True)
             dest = UPLOADED_CHECKPOINTS_DIR / safe_name
-
-            total_bytes = 0
+            tmp_path = await _save_upload_to_temp(file, UPLOADED_CHECKPOINTS_DIR, MAX_CKPT_UPLOAD_BYTES)
             try:
-                with dest.open("wb") as out_f:
-                    while chunk := await file.read(1024 * 1024):
-                        total_bytes += len(chunk)
-                        if total_bytes > MAX_CKPT_UPLOAD_BYTES:
-                            raise HTTPException(status_code=413, detail="Checkpoint exceeds 1 GB size limit.")
-                        out_f.write(chunk)
-                return eng.load_checkpoint(dest, override_variant=variant, override_size=override_size)
-            except HTTPException:
-                dest.unlink(missing_ok=True)
-                raise
+                return await run_in_threadpool(
+                    eng.load_checkpoint,
+                    tmp_path,
+                    variant,
+                    override_size,
+                    dest,
+                )
             except (ValueError, RuntimeError) as exc:
-                dest.unlink(missing_ok=True)
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             except Exception as exc:
-                dest.unlink(missing_ok=True)
                 raise HTTPException(status_code=500, detail=f"Failed to load uploaded checkpoint: {exc}") from exc
+            finally:
+                tmp_path.unlink(missing_ok=True)
 
         if checkpoint_path:
             resolved = _resolve_allowed_checkpoint_path(checkpoint_path)
             try:
-                return eng.load_checkpoint(resolved, override_variant=variant, override_size=override_size)
+                return await run_in_threadpool(eng.load_checkpoint, resolved, variant, override_size)
             except (ValueError, RuntimeError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -191,7 +209,7 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
         )
 
     @app.post("/api/sample", response_model=SampleImageResponse)
-    async def generate_sample(
+    def generate_sample(
         request: Request,
         width: Annotated[int, Form()] = 640,
         height: Annotated[int, Form()] = 512,
@@ -211,6 +229,26 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
             "height": height,
         }
 
+    def _decode_and_infer(
+        eng: DesmokeEngine,
+        raw_bytes: bytes,
+        synthesize_input_smoke: bool,
+        preserve_aspect: bool,
+        target_size: tuple[int, int] | None,
+    ):
+        pil_img = decode_image_bytes(raw_bytes)
+        rgb_np = np.asarray(pil_img)
+        input_overridden_np: np.ndarray | None = None
+        if synthesize_input_smoke:
+            rgb_np, _ = eng.apply_synthetic_smoke(rgb_np)
+            input_overridden_np = rgb_np
+        result = eng.infer_rgb_array(
+            rgb_np,
+            target_size=target_size,
+            preserve_aspect=preserve_aspect,
+        )
+        return result, input_overridden_np
+
     async def _run_desmoke_from_upload(
         request: Request,
         file: UploadFile,
@@ -224,17 +262,6 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
         if len(raw_bytes) > MAX_IMAGE_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Image exceeds 25 MB maximum upload size.")
 
-        try:
-            pil_img = decode_image_bytes(raw_bytes)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-        rgb_np = np.asarray(pil_img)
-        input_overridden_np: np.ndarray | None = None
-        if synthesize_input_smoke:
-            rgb_np, _ = eng.apply_synthetic_smoke(rgb_np)
-            input_overridden_np = rgb_np
-
         target_size: tuple[int, int] | None = None
         if target_h is not None or target_w is not None:
             if target_h is None or target_w is None:
@@ -242,42 +269,31 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
             target_size = (target_h, target_w)
 
         try:
-            result = eng.infer_rgb_array(
-                rgb_np,
-                target_size=target_size,
-                preserve_aspect=preserve_aspect,
+            result, input_overridden_np = await run_in_threadpool(
+                _decode_and_infer,
+                eng,
+                raw_bytes,
+                synthesize_input_smoke,
+                preserve_aspect,
+                target_size,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         return eng, result, input_overridden_np
 
-    @app.post("/api/desmoke/image", response_model=DesmokeImageResponse)
-    async def desmoke_image(
-        request: Request,
-        file: Annotated[UploadFile, File()],
-        output_format: Annotated[OutputFormat, Form()] = "png",
-        include_smoke_map: Annotated[bool, Form()] = True,
-        include_heatmap: Annotated[bool, Form()] = True,
-        preserve_aspect: Annotated[bool, Form()] = False,
-        synthesize_input_smoke: Annotated[bool, Form()] = False,
-        target_h: Annotated[int | None, Form()] = None,
-        target_w: Annotated[int | None, Form()] = None,
+    def _encode_desmoke_json(
+        eng: DesmokeEngine,
+        result,
+        input_overridden_np: np.ndarray | None,
+        output_format: OutputFormat,
+        include_smoke_map: bool,
+        include_heatmap: bool,
     ):
-        eng, result, input_overridden_np = await _run_desmoke_from_upload(
-            request=request,
-            file=file,
-            synthesize_input_smoke=synthesize_input_smoke,
-            preserve_aspect=preserve_aspect,
-            target_h=target_h,
-            target_w=target_w,
-        )
-
         clean_url, _ = encode_rgb_to_data_url(result.clean_rgb, fmt=output_format)
         smoke_url = encode_rgb_to_data_url(result.smoke_gray, fmt="png")[0] if include_smoke_map else None
         heatmap_url = encode_rgb_to_data_url(result.smoke_heatmap_rgb, fmt="png")[0] if include_heatmap else None
         input_url = encode_rgb_to_data_url(input_overridden_np, fmt="png")[0] if input_overridden_np is not None else None
-
         fps = round(1000.0 / max(result.total_ms, 1e-3), 2)
         return {
             "clean_image": clean_url,
@@ -299,6 +315,36 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
             "engine": eng.get_status(),
         }
 
+    @app.post("/api/desmoke/image", response_model=DesmokeImageResponse)
+    async def desmoke_image(
+        request: Request,
+        file: Annotated[UploadFile, File()],
+        output_format: Annotated[OutputFormat, Form()] = "png",
+        include_smoke_map: Annotated[bool, Form()] = True,
+        include_heatmap: Annotated[bool, Form()] = True,
+        preserve_aspect: Annotated[bool, Form()] = False,
+        synthesize_input_smoke: Annotated[bool, Form()] = False,
+        target_h: Annotated[int | None, Form()] = None,
+        target_w: Annotated[int | None, Form()] = None,
+    ):
+        eng, result, input_overridden_np = await _run_desmoke_from_upload(
+            request=request,
+            file=file,
+            synthesize_input_smoke=synthesize_input_smoke,
+            preserve_aspect=preserve_aspect,
+            target_h=target_h,
+            target_w=target_w,
+        )
+        return await run_in_threadpool(
+            _encode_desmoke_json,
+            eng,
+            result,
+            input_overridden_np,
+            output_format,
+            include_smoke_map,
+            include_heatmap,
+        )
+
     @app.post("/api/desmoke/image/raw")
     async def desmoke_image_raw(
         request: Request,
@@ -317,8 +363,8 @@ def create_app(engine: DesmokeEngine | None = None) -> FastAPI:
             target_h=target_h,
             target_w=target_w,
         )
-        _, raw_bytes = encode_rgb_to_data_url(result.clean_rgb, fmt=output_format)
-        status = eng.get_status()
+        _, raw_bytes = await run_in_threadpool(encode_rgb_to_data_url, result.clean_rgb, output_format)
+        status = await run_in_threadpool(eng.get_status)
         headers = {
             "X-Preprocess-Ms": str(result.preprocess_ms),
             "X-Inference-Ms": str(result.inference_ms),

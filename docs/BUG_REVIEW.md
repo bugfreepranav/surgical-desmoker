@@ -3,58 +3,50 @@
 Static code review of the Phase 1 web studio, PSNR/SSIM evaluator, and metrics module for Pranav's solo surgical desmoking project.
 
 **Status legend:**
-- **Fixed on `agent/desmoker-readme-review`** — small, safe fix applied with unit/API test coverage.
-- **Documented (open)** — intentionally left unchanged to avoid risky refactors or behavior changes beyond this branch's scope.
+- **Fixed on `agent/desmoker-bugfix`** — High/Medium open items fixed with regression tests (keeping existing API behavior).
+- **Fixed on `agent/desmoker-readme-review`** — small, safe fixes applied in commit `3c1cf91`.
+- **Documented (open)** — Low-severity or intentional behaviors left unchanged to avoid unnecessary churn.
 
 ---
 
-## Fixed on This Branch
+## Fixed on `agent/desmoker-bugfix`
+
+| Severity | Location | Issue | Fix Approach |
+| :--- | :--- | :--- | :--- |
+| **High** | `app/server.py:86-102, 180-198` & `app/engine.py:310-362` | Uploaded checkpoint overwrote and could unlink an existing valid uploaded checkpoint on disk before validation, and concurrent uploads sharing a filename raced. | Stream uploads into a unique `.upload_*.tmp` file via `tempfile.mkstemp` (`_save_upload_to_temp`, invisible to checkpoint discovery). Validate and `load_state_dict(..., strict=True)` first, then atomically swap into `dest` via `os.replace` under `DesmokeEngine._lock`. Only the temp file is cleaned up on failure. Covered by `test_atomic_checkpoint_upload_preserves_existing_and_handles_concurrent_same_name`. |
+| **Medium** | `app/server.py:137, 141, 150, 212, 232, 319, 349` | Blocking PyTorch inference, `torch.load`, image decoding, and encoding executed synchronously inside `async def` endpoints, stalling the FastAPI event loop. | Converted `health`, `list_checkpoints`, and `generate_sample` to sync `def` (threadpool-dispatched by FastAPI), and offloaded chunk writes, `load_checkpoint`, `reset_to_demo`, `_decode_and_infer`, `_encode_desmoke_json`, and raw PNG/JPEG/WEBP encoding via `starlette.concurrency.run_in_threadpool`. Covered by `test_desmoke_endpoint_does_not_block_event_loop`. |
+| **Medium** | `app/engine.py:31, 335-338, 472-473` & `app/server.py:168-169` | No upper bound on requested `target_h`/`target_w` or checkpoint override `img_h`/`img_w`, allowing arbitrarily large multiples of 32 to risk OOM. | Added `MAX_MODEL_DIM = 2048` and enforced it in `load_checkpoint`, `infer_rgb_array`, and `POST /api/checkpoint/load`. Covered in `tests/test_engine.py` and `tests/test_api.py`. |
+| **Medium** | `eval_metrics.py:31-43` | Stem-only indexing collided across nested subdirectories (e.g. `seq1/0001.png` and `seq2/0001.png`). | Changed `_index_images` to key by relative POSIX path without extension (`path.relative_to(directory).with_suffix("").as_posix()`), preserving identical keys for flat directories while distinguishing nested sequences. Covered by `test_nested_subdirs_and_16bit_rejection`. |
+| **Medium** | `eval_metrics.py:46-52` | High-bit-depth / float images (`I;16`, `I`, `F`) were silently truncated to 8-bit `uint8` under explicit `--color_mode rgb` or `gray`. | Reject `img.mode.startswith(("I", "F"))` with a clear `ValueError` instructing conversion to 8-bit inputs. Covered by `test_nested_subdirs_and_16bit_rejection`. |
+| **Medium** | `utils/metrics.py:11-16` | `calc_psnr` did not validate matching tensor shapes (allowing silent PyTorch broadcasting). | Added explicit `if pred.shape != target.shape: raise ValueError(...)`. Kept the finite `100.0` dB cap (`max(mse, 1e-10)`) intentionally for existing training-log compatibility. Covered by `test_calc_psnr_shape_validation_and_identical_cap`. |
+
+---
+
+## Fixed on `agent/desmoker-readme-review` (`3c1cf91`)
 
 | Severity | Location | Issue | Fix |
 | :--- | :--- | :--- | :--- |
-| **Medium** | `app/engine.py:260-262` | Explicitly passing a missing `checkpoint_path` (e.g. `python run_app.py --ckpt missing.pt` / `DESMOKER_CKPT`) silently fell back to `demo_untrained` mode without warning or error. | Raise `FileNotFoundError` when `checkpoint_path` is explicitly provided and does not exist. Auto-discovery (`checkpoint_path=None`) still falls back to `demo_untrained` when `trained_models/` is empty. Covered by `test_explicit_missing_checkpoint_and_non_positive_target_size`. |
-| **Medium** | `app/engine.py:452-453` | `infer_rgb_array` only checked `active_h % 32 != 0 or active_w % 32 != 0`, allowing `0` or negative multiples of 32 (e.g. `target_h=0`, `target_h=-32`) to reach `PIL.Image.resize` / `np.pad`. | Added `active_h <= 0 or active_w <= 0` check with error message `"Model height and width must be positive multiples of 32."` Covered in `tests/test_engine.py` and `tests/test_api.py`. |
-| **Medium** | `app/server.py:174, 185` | In `POST /api/checkpoint/load`, the `checkpoint_path` branch only caught `ValueError` (leaving `load_state_dict(..., strict=True)` `RuntimeError` uncaught as a 500), and the upload branch turned `RuntimeError` into a 500 instead of a 400. | Catch `(ValueError, RuntimeError)` and return HTTP 400 in both branches (upload branch still removes the invalid file). Covered by incomplete-`state_dict` upload assertion in `tests/test_api.py`. |
+| **Medium** | `app/engine.py:260-262` | Explicitly passing a missing `checkpoint_path` silently fell back to `demo_untrained` mode. | Raise `FileNotFoundError` when `checkpoint_path` is explicitly provided and missing (auto-discovery still falls back to `demo_untrained`). |
+| **Medium** | `app/engine.py:470-471` | `infer_rgb_array` allowed `0` or negative multiples of 32 (`active_h % 32 == 0`). | Reject `active_h <= 0 or active_w <= 0` with a clear `ValueError`. |
+| **Medium** | `app/server.py:189, 198` | `POST /api/checkpoint/load` left `RuntimeError` from `load_state_dict(strict=True)` uncaught (500) on `checkpoint_path` and returned 500 on uploads. | Catch `(ValueError, RuntimeError)` and return HTTP 400 in both branches. |
 
 ---
 
-## Open Findings (Documented for Follow-Up)
+## Open Findings (Low Severity / Documented for Follow-Up)
 
-### High
-- **`app/server.py:160-179` — Uploaded checkpoint overwrites existing file before validation:**
-  `dest = UPLOADED_CHECKPOINTS_DIR / safe_name` is opened with `"wb"` directly. If a user uploads a corrupted or invalid file sharing the name of an existing valid uploaded checkpoint, the valid file is truncated immediately and then unlinked in the `except` handler. Concurrent uploads with the same filename also race.  
-  *Suggested follow-up:* Stream into a unique temp file inside `UPLOADED_CHECKPOINTS_DIR`, validate with `load_checkpoint_weights` / `load_state_dict`, and atomically swap via `os.replace`.
-
-### Medium
-- **`app/server.py:129, 194, 256, 303` — Blocking synchronous work inside `async def` endpoints:**
-  `load_checkpoint`, `generate_sample`, `desmoke_image`, and `desmoke_image_raw` run PyTorch inference, `torch.load`, and image encoding synchronously on FastAPI's asyncio event loop thread. While a request executes (especially on CPU), `/api/health` and other requests stall.  
-  *Suggested follow-up:* Switch blocking endpoints to sync `def` or offload heavy calls via `starlette.concurrency.run_in_threadpool` (while keeping `self._lock` in `DesmokeEngine` for thread safety).
-- **`app/engine.py:452-453` — No upper bound on `target_h`/`target_w` in inference:**
-  Although image decoding limits input pixels to 24 MP (`app/engine.py:197`), callers can request arbitrarily large multiples of 32 (e.g. `target_h=16384, target_w=16384`) on modular checkpoints and risk OOM.  
-  *Suggested follow-up:* Add a configurable maximum model resolution matching deployment GPU/RAM limits.
-- **`eval_metrics.py:31-42` — Stem-only indexing collides across nested subdirectories:**
-  `_index_images` uses `rglob("*")` keyed only by `path.stem`, so multi-sequence datasets where `seq1/0001.png` and `seq2/0001.png` share a stem raise a duplicate-stem `ValueError`.  
-  *Suggested follow-up:* Offer an optional relative-path matching mode (without extension) for nested folder layouts.
-- **`eval_metrics.py:47-59` — 16-bit images truncated to 8-bit under explicit `--color_mode`:**
-  In `color_mode="rgb"` or `"gray"`, `img.convert("RGB")` / `img.convert("L")` on `I;16` / `I` medical PNG/TIFF inputs silently down-converts to 8-bit `uint8`. (`color_mode="auto"` rejects them cleanly.)  
-  *Suggested follow-up:* Warn or add explicit 16-bit handling if 16-bit endoscopic inputs are used.
-- **`utils/metrics.py:11-13` — `calc_psnr` does not check tensor shapes and caps identical tensors at 100 dB:**
-  `F.mse_loss(pred.clamp(0.0, 1.0), target.clamp(0.0, 1.0))` allows silent PyTorch broadcasting on mismatched shapes (e.g. `(1, 3, H, W)` vs `(B, 3, H, W)`) and clamps MSE at `1e-10` (returning `100.0` instead of `inf`). Left untouched to keep training-loop compatibility.
-
-### Low
-- **`app/engine.py:202-215` — Process-global `Image.MAX_IMAGE_PIXELS` mutated without a lock:**
+- **`app/engine.py:204-217` — Process-global `Image.MAX_IMAGE_PIXELS` mutated without a lock:**
   Under concurrent calls, overlapping save/restore of `Image.MAX_IMAGE_PIXELS` can permanently leave the process limit at `24_000_000` (or clobber another value).
-- **`app/engine.py:397-404` — `apply_synthetic_smoke` runs outside `self._lock`:**
-  `self.synthesizer` shares `self.device` with `self.model` and is invoked from `app/server.py:202, 235` without acquiring `self._lock`.
-- **`app/engine.py:100-129` — `infer_resolution_from_pos_embed` ambiguity for non-listed patch counts:**
+- **`app/engine.py:415-422` — `apply_synthetic_smoke` runs outside `self._lock`:**
+  `self.synthesizer` shares `self.device` with `self.model` and is invoked from `app/server.py:220, 243` without acquiring `self._lock`.
+- **`app/engine.py:102-131` — `infer_resolution_from_pos_embed` ambiguity for non-listed patch counts:**
   `vit.pos_embed` only encodes `1 + gh * gw`, so rare patch counts (or alternate aspect ratios sharing the same product, e.g. `1024`) can resolve to a different `(H, W)` than the training shape.
-- **`app/engine.py:346-355` — `reset_to_demo` hardcodes `dec_ch=256` and skips `img_size` validation** (endpoint validates `img_size`, direct Python callers do not).
-- **`app/engine.py:442-520` — Telemetry omits decode/encode/base64 overhead:**
+- **`app/engine.py:364-373` — `reset_to_demo` hardcodes `dec_ch=256` and skips `img_size` validation** (endpoint validates `img_size`, direct Python callers do not).
+- **`app/engine.py:450-540` — Telemetry omits decode/encode/base64 overhead:**
   `total_ms` and `estimated_fps` measure resize + inference + postprocess only, not full HTTP request decode/encode latency.
-- **`app/engine.py:514` — Magic threshold `smoke_gray >= 38` (~15% density)** for `smoke_coverage_pct` is hardcoded and undocumented.
-- **`app/server.py:320` — `/api/desmoke/image/raw` base64-encodes and discards the output URL:**
+- **`app/engine.py:534` — Magic threshold `smoke_gray >= 38` (~15% density)** for `smoke_coverage_pct` is hardcoded and undocumented.
+- **`app/server.py:366` — `/api/desmoke/image/raw` base64-encodes and discards the output URL:**
   Calls `encode_rgb_to_data_url` only to use `raw_bytes`, adding CPU/memory overhead on raw binary responses.
-- **`app/server.py:99-104` / `run_app.py:12` — No auth or CORS configuration:**
+- **`app/server.py:121-126` / `run_app.py:12` — No auth or CORS configuration:**
   Safe while bound to the default `127.0.0.1`; add authentication and upload controls before exposing on a non-loopback interface.
 - **`app/static/app.js:270` — Assumes all HTTP responses are JSON:**
   A plain-text 500 or proxy error causes `response.json()` to throw a JSON parse error instead of surfacing the HTTP status text.
@@ -62,12 +54,12 @@ Static code review of the Phase 1 web studio, PSNR/SSIM evaluator, and metrics m
   Re-enables controls momentarily before `await runDesmoke()`.
 - **`app/static/app.js:365-368` — `fileInput` does not reset `e.target.value = ""`:**
   Re-selecting the same image file does not re-fire `change` (unlike `ckptUpload` at line 418).
-- **`eval_metrics.py:173-180` — `main()` emits a raw Python traceback on invalid dirs/inputs** instead of catching `FileNotFoundError`/`ValueError` and printing a concise stderr message with exit code 1.
-- **`eval_metrics.py:193-196` — `mean_psnr` reports `inf` if any single pair is identical:**
+- **`eval_metrics.py:180-186` — `main()` emits a raw Python traceback on invalid dirs/inputs** instead of catching `FileNotFoundError`/`ValueError` and printing a concise stderr message with exit code 1.
+- **`eval_metrics.py:199-203` — `mean_psnr` reports `inf` if any single pair is identical:**
   Accurate mathematically (and annotated with `({inf_count} identical)`), though printing a finite-only mean alongside `inf` could be useful when evaluating mixed folders.
 - **`utils/metrics.py:8` — Top-level `import torch.nn.functional as F`:**
   Forces a PyTorch import (and startup cost) even when calling only the pure-NumPy `compute_psnr` / `compute_ssim` functions.
-- **`utils/metrics.py:39-48` — Float arrays default to `data_range=1.0`:**
+- **`utils/metrics.py:43-52` — Float arrays default to `data_range=1.0`:**
   Callers passing float arrays scaled `[0, 255]` without `data_range=255.0` silently get incorrect PSNR/SSIM values.
-- **`utils/metrics.py:67-72, 116-137` — Reflect-padded SSIM border behavior & allocations:**
+- **`utils/metrics.py:71-76, 120-141` — Reflect-padded SSIM border behavior & allocations:**
   Differs slightly near image borders from `valid`-window SSIM, and `_gaussian_filter_2d` creates intermediate arrays across `win_size` taps (minor on large frames).

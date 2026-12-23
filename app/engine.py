@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import sys
 import threading
 import time
@@ -27,6 +28,7 @@ OutputFormat = Literal["png", "jpeg", "webp"]
 TRAINED_MODELS_DIR = PROJECT_ROOT / "trained_models"
 UPLOADED_CHECKPOINTS_DIR = PROJECT_ROOT / "app" / "uploads" / "checkpoints"
 CHECKPOINT_EXTENSIONS = {".pt", ".pth", ".ckpt"}
+MAX_MODEL_DIM = 2048
 
 KNOWN_PATCH_RESOLUTIONS: dict[int, tuple[int, int]] = {
     196: (224, 224),
@@ -310,8 +312,13 @@ class DesmokeEngine:
         ckpt_path: Path | str,
         override_variant: ModelVariant | None = None,
         override_size: tuple[int, int] | None = None,
+        target_path: Path | None = None,
     ) -> dict[str, Any]:
-        """Validate, build matching SurgicalDesmoker architecture, and atomically swap weights."""
+        """Validate, build matching SurgicalDesmoker architecture, and atomically swap weights.
+
+        When ``target_path`` is provided, ``ckpt_path`` is moved into place via
+        ``os.replace`` only after validation and strict weight loading succeed.
+        """
         resolved = Path(ckpt_path).resolve()
         state_dict, meta = load_checkpoint_weights(resolved)
 
@@ -322,6 +329,13 @@ class DesmokeEngine:
             raise ValueError(
                 f"Standalone checkpoint weights are fixed to native resolution {native_size[0]}x{native_size[1]}."
             )
+        if (
+            target_size[0] <= 0
+            or target_size[1] <= 0
+            or target_size[0] > MAX_MODEL_DIM
+            or target_size[1] > MAX_MODEL_DIM
+        ):
+            raise ValueError(f"Model height and width must be between 32 and {MAX_MODEL_DIM}.")
         target_dec_ch = meta.dec_ch
 
         model = _build_model(
@@ -334,6 +348,10 @@ class DesmokeEngine:
         model = model.to(self.device).eval()
 
         with self._lock:
+            if target_path is not None:
+                resolved_target = Path(target_path).resolve()
+                os.replace(resolved, resolved_target)
+                resolved = resolved_target
             self.model = model
             self.variant = target_variant
             self.img_size = target_size
@@ -451,6 +469,8 @@ class DesmokeEngine:
                 )
             if active_h <= 0 or active_w <= 0 or active_h % 32 != 0 or active_w % 32 != 0:
                 raise ValueError("Model height and width must be positive multiples of 32.")
+            if active_h > MAX_MODEL_DIM or active_w > MAX_MODEL_DIM:
+                raise ValueError(f"Model height and width must not exceed {MAX_MODEL_DIM}.")
 
             t_pre_start = time.perf_counter()
             pil_in = Image.fromarray(rgb_np)

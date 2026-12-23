@@ -9,6 +9,10 @@ import torch.nn.functional as F
 
 
 def calc_psnr(pred, target):
+    if pred.shape != target.shape:
+        raise ValueError(
+            f"Shape mismatch between prediction {tuple(pred.shape)} and target {tuple(target.shape)}."
+        )
     mse = F.mse_loss(pred.clamp(0.0, 1.0), target.clamp(0.0, 1.0)).item()
     return 10.0 * math.log10(1.0 / max(mse, 1e-10))
 

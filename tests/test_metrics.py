@@ -7,10 +7,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from PIL import Image
 
 from eval_metrics import evaluate_directories, main
-from utils.metrics import compute_psnr, compute_ssim
+from utils.metrics import calc_psnr, compute_psnr, compute_ssim
 
 
 def _make_rgb(height: int = 32, width: int = 32) -> np.ndarray:
@@ -134,3 +135,37 @@ def test_eval_cli_help():
     assert "--gt_dir" in proc.stdout
     assert "--color_mode" in proc.stdout
     assert "--resize" in proc.stdout
+
+
+def test_nested_subdirs_and_16bit_rejection(tmp_path: Path):
+    pred_dir = tmp_path / "pred"
+    gt_dir = tmp_path / "gt"
+    clean = _make_rgb(32, 32)
+    _save_image(pred_dir / "seq1" / "0001.png", clean)
+    _save_image(gt_dir / "seq1" / "0001.png", clean)
+    _save_image(pred_dir / "seq2" / "0001.png", clean)
+    _save_image(gt_dir / "seq2" / "0001.png", clean)
+
+    results, only_pred, only_gt = evaluate_directories(pred_dir, gt_dir)
+    assert [r.stem for r in results] == ["seq1/0001", "seq2/0001"]
+    assert only_pred == [] and only_gt == []
+
+    # 16-bit PNGs must be rejected instead of silently truncated to 8-bit
+    hi_pred = tmp_path / "hi_pred"
+    hi_gt = tmp_path / "hi_gt"
+    hi_pred.mkdir()
+    hi_gt.mkdir()
+    arr16 = np.full((32, 32), 40000, dtype=np.uint16)
+    Image.fromarray(arr16).save(hi_pred / "f1.png")
+    Image.fromarray(arr16).save(hi_gt / "f1.png")
+    with pytest.raises(ValueError, match="high-bit-depth"):
+        evaluate_directories(hi_pred, hi_gt, color_mode="gray")
+
+
+def test_calc_psnr_shape_validation_and_identical_cap():
+    a = torch.full((1, 3, 16, 16), 0.5)
+    b = torch.full((2, 3, 16, 16), 0.5)
+    with pytest.raises(ValueError, match="Shape mismatch"):
+        calc_psnr(a, b)
+    assert calc_psnr(a, a) == pytest.approx(100.0)
+    assert calc_psnr(a, torch.zeros_like(a)) < 10.0

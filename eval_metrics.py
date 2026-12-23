@@ -35,17 +35,23 @@ def _index_images(directory: Path) -> dict[str, Path]:
     for path in sorted(directory.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
             continue
-        if path.stem in indexed:
+        rel_key = path.relative_to(directory).with_suffix("").as_posix()
+        if rel_key in indexed:
             raise ValueError(
-                f"Duplicate filename stem '{path.stem}' in {directory}: "
-                f"{indexed[path.stem].name} and {path.name}."
+                f"Duplicate image key '{rel_key}' in {directory}: "
+                f"{indexed[rel_key].name} and {path.name}."
             )
-        indexed[path.stem] = path
+        indexed[rel_key] = path
     return indexed
 
 
 def _load_image(path: Path, color_mode: ColorMode) -> np.ndarray:
     with Image.open(path) as img:
+        if img.mode.startswith(("I", "F")):
+            raise ValueError(
+                f"Unsupported high-bit-depth or float image mode '{img.mode}' for '{path.name}'; "
+                "convert inputs to 8-bit PNG/JPEG/TIFF before running eval_metrics.py."
+            )
         if color_mode == "rgb":
             return np.asarray(img.convert("RGB"), dtype=np.uint8)
         if color_mode == "gray":

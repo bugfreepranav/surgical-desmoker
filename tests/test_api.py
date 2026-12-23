@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import httpx
 import numpy as np
 import pytest
 import torch
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.engine import UPLOADED_CHECKPOINTS_DIR, DesmokeEngine
+from app.engine import MAX_MODEL_DIM, UPLOADED_CHECKPOINTS_DIR, DesmokeEngine
 from app.server import create_app
 from models.desmoker import SurgicalDesmoker as ModularSurgicalDesmoker
 
@@ -130,6 +134,20 @@ def test_desmoke_image_validation_errors(client: TestClient):
     )
     assert zero_dim_res.status_code == 400
 
+    oversized_dim = str(MAX_MODEL_DIM + 32)
+    oversized_res = client.post(
+        "/api/desmoke/image",
+        files={"file": ("ok.png", valid, "image/png")},
+        data={"target_h": oversized_dim, "target_w": oversized_dim},
+    )
+    assert oversized_res.status_code == 400
+
+    oversized_ckpt_res = client.post(
+        "/api/checkpoint/load",
+        data={"reset_demo": "true", "img_h": oversized_dim, "img_w": oversized_dim},
+    )
+    assert oversized_ckpt_res.status_code == 400
+
     half_dim_res = client.post(
         "/api/desmoke/image",
         files={"file": ("ok.png", valid, "image/png")},
@@ -193,3 +211,86 @@ def test_checkpoint_upload_security_and_reset(client: TestClient):
         assert not bad_target.exists()
     finally:
         uploaded_target.unlink(missing_ok=True)
+
+
+def test_atomic_checkpoint_upload_preserves_existing_and_handles_concurrent_same_name(client: TestClient):
+    model = ModularSurgicalDesmoker(img_size=(256, 320), pretrained=False)
+    valid_buf = io.BytesIO()
+    torch.save(model.state_dict(), valid_buf)
+    valid_bytes = valid_buf.getvalue()
+
+    corrupt_buf = io.BytesIO()
+    torch.save({"head.smoke.0.weight": torch.zeros(1, 3, 3, 3)}, corrupt_buf)
+    corrupt_bytes = corrupt_buf.getvalue()
+
+    ckpt_name = "pytest_atomic_collision.pt"
+    target = UPLOADED_CHECKPOINTS_DIR / ckpt_name
+
+    try:
+        ok_res = client.post(
+            "/api/checkpoint/load",
+            files={"file": (ckpt_name, valid_bytes, "application/octet-stream")},
+        )
+        assert ok_res.status_code == 200
+        assert target.read_bytes() == valid_bytes
+
+        # Re-uploading a corrupt checkpoint with the same filename must NOT overwrite or delete target
+        bad_res = client.post(
+            "/api/checkpoint/load",
+            files={"file": (ckpt_name, corrupt_bytes, "application/octet-stream")},
+        )
+        assert bad_res.status_code == 400
+        assert target.is_file()
+        assert target.read_bytes() == valid_bytes
+        assert client.get("/api/health").json()["checkpoint_name"] == ckpt_name
+
+        # Concurrent valid + corrupt uploads sharing the same filename leave target valid with no .tmp leftovers
+        def _upload(payload: bytes) -> int:
+            resp = client.post(
+                "/api/checkpoint/load",
+                files={"file": (ckpt_name, payload, "application/octet-stream")},
+            )
+            return resp.status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(pool.map(_upload, [valid_bytes, corrupt_bytes]))
+        assert sorted(statuses) == [200, 400]
+        assert target.read_bytes() == valid_bytes
+        assert not list(UPLOADED_CHECKPOINTS_DIR.glob(".upload_*.tmp"))
+    finally:
+        target.unlink(missing_ok=True)
+        for leftover in UPLOADED_CHECKPOINTS_DIR.glob(".upload_*.tmp"):
+            leftover.unlink(missing_ok=True)
+
+
+def test_desmoke_endpoint_does_not_block_event_loop(monkeypatch: pytest.MonkeyPatch):
+    engine = DesmokeEngine(img_size=(256, 320), auto_discover=False, device="cpu")
+    orig_infer = engine.infer_rgb_array
+
+    def _slow_infer(rgb_np, target_size=None, preserve_aspect=False):
+        time.sleep(0.35)
+        return orig_infer(rgb_np, target_size=target_size, preserve_aspect=preserve_aspect)
+
+    monkeypatch.setattr(engine, "infer_rgb_array", _slow_infer)
+    app = create_app(engine=engine)
+    payload = _image_bytes(fmt="PNG", width=64, height=64)
+
+    async def _run() -> tuple[int, int, float, float]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            t0 = time.perf_counter()
+            desmoke_task = asyncio.create_task(
+                ac.post("/api/desmoke/image", files={"file": ("frame.png", payload, "image/png")})
+            )
+            await asyncio.sleep(0.05)
+            root_resp = await ac.get("/")
+            root_elapsed = time.perf_counter() - t0
+            desmoke_resp = await desmoke_task
+            total_elapsed = time.perf_counter() - t0
+            return root_resp.status_code, desmoke_resp.status_code, root_elapsed, total_elapsed
+
+    root_code, desmoke_code, root_elapsed, total_elapsed = asyncio.run(_run())
+    assert root_code == 200
+    assert desmoke_code == 200
+    assert root_elapsed < total_elapsed
+    assert root_elapsed < 0.25
