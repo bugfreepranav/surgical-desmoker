@@ -234,3 +234,46 @@ def test_missing_cv2_and_cli_help(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "--out_video" in proc.stdout
     assert "--codec" in proc.stdout
     assert "--overwrite" in proc.stdout
+
+
+def test_run_video_real_cv2_roundtrip(demo_engine: DesmokeEngine, tmp_path: Path):
+    cv2 = pytest.importorskip("cv2")
+    in_mp4 = tmp_path / "syn_in.mp4"
+    out_mp4 = tmp_path / "syn_out.mp4"
+    w, h, fps, n_frames = 96, 64, 15.0, 4
+
+    writer = cv2.VideoWriter(str(in_mp4), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    assert writer.isOpened()
+    for i in range(n_frames):
+        frame = np.full((h, w, 3), 90 + i * 20, dtype=np.uint8)
+        writer.write(frame)
+    writer.release()
+
+    summary = run_video(
+        in_mp4,
+        out_mp4,
+        demo_engine,
+        codec="mp4v",
+        target_size=(64, 64),
+    )
+    assert summary.mode == "demo_untrained"
+    assert summary.frames_processed == n_frames
+    assert (summary.width, summary.height) == (w, h)
+    assert out_mp4.is_file() and out_mp4.stat().st_size > 0
+
+    cap = cv2.VideoCapture(str(out_mp4))
+    assert cap.isOpened()
+    try:
+        assert cap.get(cv2.CAP_PROP_FPS) == pytest.approx(fps, abs=0.01)
+        assert int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) == w
+        assert int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) == h
+        read_count = 0
+        while True:
+            ok, frm = cap.read()
+            if not ok:
+                break
+            assert frm.shape == (h, w, 3)
+            read_count += 1
+        assert read_count == n_frames
+    finally:
+        cap.release()
