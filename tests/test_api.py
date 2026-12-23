@@ -47,6 +47,9 @@ def test_root_serves_frontend_html(client: TestClient):
     assert res.status_code == 200
     assert "Surgical Desmoker" in res.text
     assert "/static/app.js" in res.text
+    assert "btn-stream-start" in res.text
+    assert "/ws/desmoke" in res.text
+    assert "no auth" in res.text.lower()
 
 
 def test_health_and_checkpoints(client: TestClient):

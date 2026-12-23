@@ -7,6 +7,8 @@
     engine: null,
     busy: false,
     splitPct: 50,
+    ws: null,
+    streamTimer: null,
   };
 
   const els = {
@@ -60,6 +62,14 @@
     mFps: document.getElementById("m-fps"),
     mSmoke: document.getElementById("m-smoke"),
     mDims: document.getElementById("m-dims"),
+
+    streamBadge: document.getElementById("stream-badge"),
+    streamMode: document.getElementById("stream-mode"),
+    streamSeq: document.getElementById("stream-seq"),
+    streamState: document.getElementById("stream-state"),
+    btnStreamStart: document.getElementById("btn-stream-start"),
+    btnStreamSend: document.getElementById("btn-stream-send"),
+    btnStreamStop: document.getElementById("btn-stream-stop"),
   };
 
   function showError(msg) {
@@ -455,6 +465,139 @@
       setSplitPercent(state.splitPct + 5);
     }
   });
+
+  function setStreamStatus(label, badgeClass, detail) {
+    els.streamBadge.textContent = label;
+    els.streamBadge.className = `badge ${badgeClass}`;
+    if (detail) {
+      els.streamState.textContent = detail;
+    }
+  }
+
+  function stopStream(reason = "Stopped") {
+    if (state.streamTimer) {
+      clearInterval(state.streamTimer);
+      state.streamTimer = null;
+    }
+    if (state.ws) {
+      const sock = state.ws;
+      state.ws = null;
+      if (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING) {
+        sock.close(1000, "client stopped");
+      }
+    }
+    els.btnStreamStart.disabled = false;
+    els.btnStreamSend.disabled = true;
+    els.btnStreamStop.disabled = true;
+    setStreamStatus("Idle", "badge-neutral", reason);
+  }
+
+  async function sendCurrentStreamFrame() {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    if (!state.inputFile) {
+      setStreamStatus("Connected", "badge-warn", "Load an image or sample first");
+      return;
+    }
+    try {
+      const buf = await state.inputFile.arrayBuffer();
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        state.ws.send(buf);
+      }
+    } catch (err) {
+      showError(err.message || "Failed to read frame bytes for streaming.");
+    }
+  }
+
+  function startStream() {
+    if (state.ws) return;
+    clearError();
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const params = new URLSearchParams();
+    params.set("output_format", els.optFormat.value || "jpeg");
+    if (els.optPreserveAspect.checked) {
+      params.set("preserve_aspect", "true");
+    }
+    const resChoice = els.optResolution.value;
+    if (resChoice !== "native") {
+      const [h, w] = resChoice.split("x");
+      params.set("target_h", h);
+      params.set("target_w", w);
+    }
+
+    const wsUrl = `${proto}//${window.location.host}/ws/desmoke?${params.toString()}`;
+    setStreamStatus("Connecting", "badge-warn", "Opening /ws/desmoke...");
+    els.btnStreamStart.disabled = true;
+    els.btnStreamStop.disabled = false;
+    els.btnStreamSend.disabled = true;
+
+    const ws = new WebSocket(wsUrl);
+    state.ws = ws;
+
+    ws.addEventListener("open", () => {
+      els.btnStreamSend.disabled = false;
+      setStreamStatus("Streaming", "badge-ok", "Connected");
+      sendCurrentStreamFrame();
+      state.streamTimer = setInterval(() => {
+        if (state.inputFile && state.ws && state.ws.readyState === WebSocket.OPEN) {
+          sendCurrentStreamFrame();
+        }
+      }, 1000);
+    });
+
+    ws.addEventListener("message", (event) => {
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        setStreamStatus("Error", "badge-warn", "Malformed server payload");
+        return;
+      }
+
+      if (msg.type === "status") {
+        els.streamMode.textContent = msg.mode;
+        setStreamStatus(
+          "Streaming",
+          msg.mode === "trained" ? "badge-ok" : "badge-warn",
+          msg.warning ? "demo_untrained (active)" : "Connected"
+        );
+      } else if (msg.type === "frame") {
+        els.streamSeq.textContent = `${msg.seq} / ${msg.dropped_frames}`;
+        els.streamMode.textContent = msg.mode;
+        const t = msg.timings;
+        els.mTotal.textContent = `${t.total_ms.toFixed(1)} ms`;
+        els.mInf.textContent = `${t.inference_ms.toFixed(1)} ms`;
+        els.mPrepost.textContent = `${t.preprocess_ms.toFixed(1)} / ${t.postprocess_ms.toFixed(1)} ms`;
+        els.mFps.textContent = `${t.estimated_fps.toFixed(2)} FPS`;
+        els.mDims.textContent = `${msg.original_size.width}×${msg.original_size.height} → ${msg.model_size.width}×${msg.model_size.height}`;
+        els.emptyState.classList.add("hidden");
+        els.viewSplit.classList.add("hidden");
+        els.viewSide.classList.add("hidden");
+        els.singleImg.src = msg.image;
+        els.viewSingle.classList.remove("hidden");
+        setStreamStatus("Streaming", msg.mode === "trained" ? "badge-ok" : "badge-warn", `Frame #${msg.seq}`);
+      } else if (msg.type === "error") {
+        setStreamStatus("Error", "badge-warn", msg.code || "Stream error");
+        showError(`Stream error (${msg.code || "error"}): ${msg.detail || "Unknown error"}`);
+      }
+    });
+
+    ws.addEventListener("error", () => {
+      setStreamStatus("Error", "badge-warn", "WebSocket connection error");
+      showError("WebSocket stream error. Ensure server is running on localhost.");
+    });
+
+    ws.addEventListener("close", (evt) => {
+      if (state.ws === ws) {
+        const msg = evt.code === 1000 ? "Stopped" : `Closed (${evt.code})`;
+        stopStream(msg);
+      }
+    });
+  }
+
+  els.btnStreamStart.addEventListener("click", startStream);
+  els.btnStreamSend.addEventListener("click", sendCurrentStreamFrame);
+  els.btnStreamStop.addEventListener("click", () => stopStream("Stopped"));
+  window.addEventListener("beforeunload", () => stopStream("Unloaded"));
 
   refreshHealth();
 })();

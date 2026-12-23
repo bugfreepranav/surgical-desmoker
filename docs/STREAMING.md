@@ -3,7 +3,7 @@
 Scaffold WebSocket endpoint implemented in [app/server.py](../app/server.py) for Pranav's solo `surgical-desmoker` app.
 
 > **Honest Status:** This is a **protocol and backpressure scaffold only**. No trained checkpoint exists (`demo_untrained` mode is always signalled explicitly), and **real-time performance (FPS/latency) is not claimed or optimized yet** (no FP16/BF16, `torch.compile`, ONNX, or TensorRT).  
-> **UI note:** A browser UI hook-up was intentionally skipped on `agent/desmoker-realtime` to keep the scaffold minimal and avoid shipping untested camera/live-stream UI changes without a live browser/camera environment.
+> **UI note:** A minimal localhost-only **Live Stream** card is wired up in [app/static/index.html](../app/static/index.html) and [app/static/app.js](../app/static/app.js) (`Start Stream`, `Send Frame`, `Stop Stream`, status badge, `seq / dropped_frames`, and error banner). It streams the currently loaded image/sample over `/ws/desmoke` without requiring a webcam or making real-time FPS claims.
 
 ---
 

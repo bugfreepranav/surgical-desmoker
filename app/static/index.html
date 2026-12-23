@@ -136,6 +136,30 @@
             <button id="btn-reset-demo" type="button" class="btn btn-ghost btn-sm">Use Demo Mode</button>
           </div>
         </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>4. Live Stream (<code>/ws/desmoke</code>)</h2>
+            <span id="stream-badge" class="badge badge-neutral">Idle</span>
+          </div>
+
+          <p class="drop-meta stream-note">
+            Localhost-only scaffold (<code>127.0.0.1</code>): no auth, rate limiting, or TLS yet.
+            Streams the loaded image/sample over WebSocket (no webcam required; no real-time FPS claim).
+          </p>
+
+          <div class="ckpt-info-grid">
+            <div><span class="muted">Stream Mode</span><strong id="stream-mode">--</strong></div>
+            <div><span class="muted">Seq / Dropped</span><strong id="stream-seq">0 / 0</strong></div>
+            <div><span class="muted">Last State</span><strong id="stream-state">Stopped</strong></div>
+          </div>
+
+          <div class="ckpt-actions">
+            <button id="btn-stream-start" type="button" class="btn btn-secondary btn-sm">Start Stream</button>
+            <button id="btn-stream-send" type="button" class="btn btn-ghost btn-sm" disabled>Send Frame</button>
+            <button id="btn-stream-stop" type="button" class="btn btn-ghost btn-sm" disabled>Stop Stream</button>
+          </div>
+        </section>
       </aside>
 
       <section class="viewport-area">

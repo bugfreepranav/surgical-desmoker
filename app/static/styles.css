@@ -666,6 +666,11 @@ select {
   color: var(--text);
 }
 
+.stream-note {
+  margin: 0 0 0.65rem;
+  line-height: 1.4;
+}
+
 @media (max-width: 1120px) {
   .studio-grid {
     grid-template-columns: 1fr;
