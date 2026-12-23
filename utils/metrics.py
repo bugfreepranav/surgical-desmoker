@@ -116,6 +116,7 @@ def compute_ssim(
     c1 = (0.01 * resolved_range) ** 2
     c2 = (0.03 * resolved_range) ** 2
     kernel = _gaussian_kernel_1d(win_size, sigma=sigma)
+    pad = win_size // 2
 
     channel_scores: list[float] = []
     for ch in range(channels):
@@ -136,6 +137,8 @@ def compute_ssim(
 
         num = (2.0 * mu_xy + c1) * (2.0 * sig_xy + c2)
         den = (mu_x2 + mu_y2 + c1) * (sig_x2 + sig_y2 + c2)
-        channel_scores.append(float(np.mean(num / den)))
+        ssim_map = num / den
+        # Crop border pad to match Wang et al. (2004) / scikit-image valid-window mean.
+        channel_scores.append(float(np.mean(ssim_map[pad:-pad, pad:-pad])))
 
     return float(np.mean(channel_scores))

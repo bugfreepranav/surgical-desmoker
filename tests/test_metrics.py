@@ -169,3 +169,49 @@ def test_calc_psnr_shape_validation_and_identical_cap():
         calc_psnr(a, b)
     assert calc_psnr(a, a) == pytest.approx(100.0)
     assert calc_psnr(a, torch.zeros_like(a)) < 10.0
+
+
+def test_ssim_matches_skimage_gaussian():
+    sk_metrics = pytest.importorskip("skimage.metrics")
+    sk_ssim = sk_metrics.structural_similarity
+
+    rng = np.random.default_rng(42)
+    h, w = 128, 128
+    yy, xx = np.mgrid[0:h, 0:w]
+    grad_gray = np.clip((xx * 1.5 + yy * 0.5) % 256, 0, 255).astype(np.uint8)
+    grad_rgb = np.stack(
+        [
+            grad_gray,
+            np.clip((xx * 0.7 + yy * 1.8) % 256, 0, 255).astype(np.uint8),
+            np.clip((xx * 1.1 + yy * 0.9) % 256, 0, 255).astype(np.uint8),
+        ],
+        axis=-1,
+    )
+    noisy_c = np.clip(grad_rgb.astype(np.int16) + rng.integers(-25, 26, size=grad_rgb.shape), 0, 255).astype(np.uint8)
+    shifted_c = np.roll(grad_rgb, shift=2, axis=1)
+    const_a = np.full((h, w), 120, dtype=np.uint8)
+    const_b = np.full((h, w), 180, dtype=np.uint8)
+
+    cases = [
+        (grad_gray, grad_gray, 255.0, False),
+        (grad_rgb, grad_rgb, 255.0, True),
+        (grad_rgb.astype(np.float32) / 255.0, grad_rgb.astype(np.float32) / 255.0, 1.0, True),
+        (noisy_c, grad_rgb, 255.0, True),
+        (shifted_c, grad_rgb, 255.0, True),
+        (const_a, const_a, 255.0, False),
+        (const_a, const_b, 255.0, False),
+    ]
+    for a, b, dr, is_rgb in cases:
+        ours = compute_ssim(a, b, data_range=dr, win_size=11, sigma=1.5)
+        kw = {"channel_axis": -1} if is_rgb else {}
+        ref = sk_ssim(
+            a,
+            b,
+            data_range=dr,
+            gaussian_weights=True,
+            sigma=1.5,
+            use_sample_covariance=False,
+            win_size=11,
+            **kw,
+        )
+        assert ours == pytest.approx(ref, abs=1e-7)
