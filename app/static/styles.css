@@ -671,15 +671,24 @@ select {
   line-height: 1.4;
 }
 
+#view-split {
+  flex-direction: column;
+}
+
 .split-controls {
   display: flex;
   align-items: center;
   gap: 0.65rem;
+  width: min(100%, 640px);
   margin-top: 0.65rem;
   padding: 0.45rem 0.65rem;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-elevated);
+}
+
+.split-controls .btn {
+  white-space: nowrap;
 }
 
 .split-controls input[type="range"] {
