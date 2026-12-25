@@ -486,6 +486,7 @@
         sock.close(1000, "client stopped");
       }
     }
+    els.streamMode.textContent = "--";
     els.btnStreamStart.disabled = false;
     els.btnStreamSend.disabled = true;
     els.btnStreamStop.disabled = true;
@@ -510,6 +511,11 @@
 
   function startStream() {
     if (state.ws) return;
+    if (!state.inputFile) {
+      setStreamStatus("Idle", "badge-warn", "Load an image or sample first");
+      showError("Load an image or click 'Load Synthetic Sample' before starting the live stream.");
+      return;
+    }
     clearError();
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
@@ -569,11 +575,18 @@
         els.mPrepost.textContent = `${t.preprocess_ms.toFixed(1)} / ${t.postprocess_ms.toFixed(1)} ms`;
         els.mFps.textContent = `${t.estimated_fps.toFixed(2)} FPS`;
         els.mDims.textContent = `${msg.original_size.width}×${msg.original_size.height} → ${msg.model_size.width}×${msg.model_size.height}`;
-        els.emptyState.classList.add("hidden");
-        els.viewSplit.classList.add("hidden");
-        els.viewSide.classList.add("hidden");
-        els.singleImg.src = msg.image;
-        els.viewSingle.classList.remove("hidden");
+        state.result = {
+          ...(state.result || {}),
+          clean_image: msg.image,
+          output_format: msg.output_format,
+          original_size: msg.original_size,
+          model_size: msg.model_size,
+          timings: msg.timings,
+        };
+        if (state.activeView === "single-input") {
+          state.activeView = "split";
+        }
+        setActiveView(state.activeView || "clean");
         setStreamStatus("Streaming", msg.mode === "trained" ? "badge-ok" : "badge-warn", `Frame #${msg.seq}`);
       } else if (msg.type === "error") {
         setStreamStatus("Error", "badge-warn", msg.code || "Stream error");
