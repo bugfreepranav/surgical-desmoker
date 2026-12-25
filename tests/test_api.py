@@ -50,6 +50,10 @@ def test_root_serves_frontend_html(client: TestClient):
     assert "btn-stream-start" in res.text
     assert "/ws/desmoke" in res.text
     assert "no auth" in res.text.lower()
+    assert "split-range" in res.text
+    assert "split-after-label" in res.text
+    assert "side-after-label" in res.text
+    assert "untrained demo" in res.text.lower()
 
 
 def test_health_and_checkpoints(client: TestClient):

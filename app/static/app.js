@@ -48,10 +48,15 @@
     splitFrame: document.getElementById("split-frame"),
     splitBefore: document.getElementById("split-before"),
     splitAfter: document.getElementById("split-after"),
+    splitAfterLabel: document.getElementById("split-after-label"),
     splitDivider: document.getElementById("split-divider"),
+    splitRange: document.getElementById("split-range"),
+    splitReadout: document.getElementById("split-readout"),
+    btnSplitReset: document.getElementById("btn-split-reset"),
     viewSide: document.getElementById("view-side"),
     sideBefore: document.getElementById("side-before"),
     sideAfter: document.getElementById("side-after"),
+    sideAfterLabel: document.getElementById("side-after-label"),
     viewSingle: document.getElementById("view-single"),
     singleImg: document.getElementById("single-img"),
     processingOverlay: document.getElementById("processing-overlay"),
@@ -104,6 +109,12 @@
     els.badgeMode.textContent = isTrained ? "Trained Checkpoint" : "Demo Mode (Untrained)";
     els.badgeMode.className = `badge ${isTrained ? "badge-ok" : "badge-warn"}`;
     els.demoBanner.classList.toggle("hidden", isTrained);
+    if (els.splitAfterLabel) {
+      els.splitAfterLabel.textContent = isTrained ? "Output (De-Smoked J)" : "Output (Untrained Demo)";
+    }
+    if (els.sideAfterLabel) {
+      els.sideAfterLabel.textContent = isTrained ? "De-Smoked Output (J)" : "De-Smoked Output (Untrained Demo)";
+    }
 
     els.badgeDevice.textContent = engine.device.toUpperCase();
     els.badgeRes.textContent = `${engine.img_h}×${engine.img_w}`;
@@ -345,9 +356,16 @@
 
   function setSplitPercent(pct) {
     const clamped = Math.max(0, Math.min(100, pct));
+    const rounded = Math.round(clamped);
     state.splitPct = clamped;
     els.splitFrame.style.setProperty("--split", `${clamped}%`);
-    els.splitDivider.setAttribute("aria-valuenow", String(Math.round(clamped)));
+    els.splitDivider.setAttribute("aria-valuenow", String(rounded));
+    if (els.splitRange) {
+      els.splitRange.value = String(rounded);
+    }
+    if (els.splitReadout) {
+      els.splitReadout.textContent = `Split: ${rounded}%`;
+    }
   }
 
   // Event listeners
@@ -457,14 +475,25 @@
     draggingSplit = false;
   });
   els.splitDivider.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 15 : 5;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
-      setSplitPercent(state.splitPct - 5);
+      setSplitPercent(state.splitPct - step);
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
-      setSplitPercent(state.splitPct + 5);
+      setSplitPercent(state.splitPct + step);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setSplitPercent(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setSplitPercent(100);
     }
   });
+  els.splitRange?.addEventListener("input", (e) => {
+    setSplitPercent(Number(e.target.value));
+  });
+  els.btnSplitReset?.addEventListener("click", () => setSplitPercent(50));
 
   function setStreamStatus(label, badgeClass, detail) {
     els.streamBadge.textContent = label;

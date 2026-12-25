@@ -671,6 +671,29 @@ select {
   line-height: 1.4;
 }
 
+.split-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.65rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-elevated);
+}
+
+.split-controls input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.split-readout {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--muted);
+  min-width: 5.5rem;
+}
+
 @media (max-width: 1120px) {
   .studio-grid {
     grid-template-columns: 1fr;

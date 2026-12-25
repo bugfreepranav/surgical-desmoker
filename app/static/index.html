@@ -194,7 +194,12 @@
                   <div class="split-handle">⇆</div>
                 </div>
                 <span class="corner-label left">Input (Smoky)</span>
-                <span class="corner-label right">Output (De-Smoked J)</span>
+                <span id="split-after-label" class="corner-label right">Output (Untrained Demo)</span>
+              </div>
+              <div class="split-controls">
+                <span id="split-readout" class="split-readout">Split: 50%</span>
+                <input id="split-range" type="range" min="0" max="100" value="50" aria-label="Before and after comparison percentage" />
+                <button id="btn-split-reset" type="button" class="btn btn-ghost btn-sm">Reset 50%</button>
               </div>
             </div>
 
@@ -204,7 +209,7 @@
                 <img id="side-before" alt="Input frame" />
               </figure>
               <figure class="side-pane">
-                <figcaption>De-Smoked Output (J)</figcaption>
+                <figcaption id="side-after-label">De-Smoked Output (Untrained Demo)</figcaption>
                 <img id="side-after" alt="Desmoked output" />
               </figure>
             </div>
