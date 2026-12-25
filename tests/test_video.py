@@ -208,8 +208,10 @@ def test_missing_cv2_and_cli_help(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         return orig_import(name, package)
 
     monkeypatch.setattr(importlib, "import_module", _no_cv2)
-    with pytest.raises(RuntimeError, match="opencv-python"):
+    with pytest.raises(RuntimeError, match="opencv-python") as exc_info:
         _require_cv2()
+    assert "requirements.txt" in str(exc_info.value)
+    assert "surgical-desmoker/requirements.txt" not in str(exc_info.value)
 
     dummy_in = tmp_path / "dummy.mp4"
     dummy_in.write_bytes(b"placeholder")

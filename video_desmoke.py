@@ -2,7 +2,7 @@
 
 Frame processing (`desmoke_frame_stream`) has no OpenCV dependency so it can be
 tested and reused directly. Video file I/O requires `opencv-python` (`cv2`,
-listed in `surgical-desmoker/requirements.txt`) and does not copy audio tracks.
+listed in `requirements.txt`) and does not copy audio tracks.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ def _require_cv2() -> Any:
         raise RuntimeError(
             "OpenCV (cv2) is required to read and write video files, but it is not installed "
             "in this environment. Install it with: pip install opencv-python "
-            "(already listed in surgical-desmoker/requirements.txt)."
+            "(already listed in requirements.txt)."
         ) from exc
 
 
